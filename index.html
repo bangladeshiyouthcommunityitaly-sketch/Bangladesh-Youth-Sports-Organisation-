@@ -1,0 +1,3218 @@
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
+import {
+  getAuth,
+  Auth,
+  signInWithEmailAndPassword,
+  signOut,
+  onAuthStateChanged,
+  User,
+} from 'firebase/auth';
+import {
+  getFirestore,
+  Firestore,
+  collection,
+  doc,
+  setDoc,
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  onSnapshot,
+  query,
+  orderBy,
+  serverTimestamp,
+} from 'firebase/firestore';
+import {
+  getStorage,
+  FirebaseStorage,
+  ref,
+  uploadBytes,
+  getDownloadURL,
+} from 'firebase/storage';
+import {
+  Shield,
+  Users,
+  Trophy,
+  Calendar,
+  UserPlus,
+  Phone,
+  Lock,
+  Menu,
+  X,
+  Search,
+  CheckCircle2,
+  XCircle,
+  Edit3,
+  Trash2,
+  Plus,
+  LogOut,
+  AlertTriangle,
+  MapPin,
+  FileText,
+  Settings,
+  Eye,
+  Copy,
+  Check,
+  Upload,
+  Database,
+  Globe,
+  RefreshCw,
+  ChevronRight,
+  Clock,
+  Send,
+} from 'lucide-react';
+
+// ============================================================================
+// 1. FIREBASE CONFIGURATION TEMPLATE (src/config/firebase.ts equivalent)
+//    Replace placeholder values with your real Firebase project credentials.
+//    Never hardcode passwords or commit secrets to public repositories.
+// ============================================================================
+export interface FirebaseConfigInput {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  appId: string;
+}
+
+export const FIREBASE_CONFIG_TEMPLATE: FirebaseConfigInput = {
+  apiKey: '',
+  authDomain: '',
+  projectId: '',
+  storageBucket: '',
+  messagingSenderId: '',
+  appId: '',
+};
+
+function isFirebaseConfigured(cfg: FirebaseConfigInput): boolean {
+  return Boolean(
+    cfg.apiKey &&
+      cfg.authDomain &&
+      cfg.projectId &&
+      cfg.storageBucket &&
+      cfg.appId &&
+      !cfg.apiKey.includes('YOUR_')
+  );
+}
+
+// ============================================================================
+// 2. DOMAIN TYPES & CONSTANTS (STRICT ZERO-SEED / NO-FAKE-DATA)
+// ============================================================================
+export type UserRole = 'super_admin' | 'admin' | 'team_owner' | 'player' | 'public';
+
+export const MAIN_CITIES = [
+  'Bolzano',
+  'Trento',
+  'Vicenza',
+  'Verona',
+  'Merano',
+  'Bressanone',
+  'Rovereto',
+] as const;
+
+export const REGISTRATION_CITIES = [...MAIN_CITIES, 'Other'] as const;
+
+export type RegistrationStatus = 'pending' | 'approved' | 'rejected' | 'correction_requested';
+export type MatchStatus = 'Upcoming' | 'Live' | 'Completed' | 'Postponed' | 'Cancelled';
+
+export interface RegistrationRecord {
+  id: string;
+  referenceCode: string;
+  fullName: string;
+  photoUrl: string; // Actual uploaded photo or empty string (never AI portrait)
+  contactNumber: string; // Private: never shown publicly
+  dateOfBirth: string; // Private: never shown publicly
+  isUnder18: boolean;
+  guardianConsent: boolean;
+  city: string;
+  status: RegistrationStatus;
+  adminNotes?: string;
+  createdAt: string;
+  playerId?: string; // Assigned sequentially upon approval e.g. BYSO-2026-0001
+  teamId?: string;
+}
+
+export interface PlayerRecord {
+  id: string;
+  playerId: string; // Sequential e.g. BYSO-2026-0001
+  fullName: string;
+  photoUrl: string;
+  city: string;
+  teamId: string | null;
+  teamName: string | null;
+  approved: boolean;
+  suspended?: boolean;
+  publicBio?: string;
+  createdAt: string;
+}
+
+export interface TeamRecord {
+  id: string;
+  name: string;
+  logoUrl: string;
+  teamPhotoUrl?: string;
+  homeCity: string;
+  description: string;
+  ownerName: string;
+  ownerEmail: string;
+  status: 'pending' | 'approved' | 'rejected';
+  memberIds: string[];
+  createdAt: string;
+}
+
+export interface JoinRequestRecord {
+  id: string;
+  teamId: string;
+  playerDocId: string;
+  playerId: string;
+  playerName: string;
+  city: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: string;
+}
+
+export interface InvitationRecord {
+  id: string;
+  teamId: string;
+  teamName: string;
+  playerDocId: string;
+  playerId: string;
+  playerName: string;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAt: string;
+}
+
+export interface MatchRecord {
+  id: string;
+  teamAId: string;
+  teamAName: string;
+  teamALogoUrl: string;
+  teamBId: string;
+  teamBName: string;
+  teamBLogoUrl: string;
+  date: string;
+  time: string;
+  venue: string;
+  city: string;
+  description: string;
+  status: MatchStatus;
+  published: boolean;
+  scoreA?: number | null;
+  scoreB?: number | null;
+  announcement?: string;
+  createdAt: string;
+}
+
+export interface AnnouncementRecord {
+  id: string;
+  title: string;
+  body: string;
+  published: boolean;
+  createdAt: string;
+}
+
+export interface SiteSettings {
+  organisationName: string;
+  shortName: string;
+  country: string;
+  mainLocation: string;
+  tagline: string;
+  heroSubtitle: string;
+  aboutText: string;
+  contactEmail: string;
+  instagramUrl: string;
+  facebookUrl: string;
+  youtubeUrl: string;
+  whatsappInfo: string;
+}
+
+const DEFAULT_SETTINGS: SiteSettings = {
+  organisationName: 'Bangladesh Youth Sports Organisation',
+  shortName: 'BYSO',
+  country: 'Italy',
+  mainLocation: 'Bolzano, Italy',
+  tagline: 'Building Champions. Uniting Youth.',
+  heroSubtitle:
+    'Connecting young athletes across South Tyrol and Northern Italy through football, discipline, teamwork, and community events.',
+  aboutText:
+    'Bangladesh Youth Sports Organisation (BYSO Italy), headquartered in Bolzano, Italy, promotes youth football, fair play, leadership, and cross-community integration across Bolzano, Trento, Vicenza, Verona, Merano, Bressanone, Rovereto, and other Italian cities.',
+  contactEmail: '',
+  instagramUrl: '',
+  facebookUrl: '',
+  youtubeUrl: '',
+  whatsappInfo: '',
+};
+
+const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5MB
+
+// ============================================================================
+// 3. INPUT SANITISATION & VALIDATION HELPERS
+// ============================================================================
+function sanitizeText(input: string): string {
+  return input.replace(/[<>]/g, '').trim();
+}
+
+function calculateAge(dob: string): number | null {
+  if (!dob) return null;
+  const birth = new Date(dob);
+  if (Number.isNaN(birth.getTime())) return null;
+  const today = new Date();
+  let age = today.getFullYear() - birth.getFullYear();
+  const m = today.getMonth() - birth.getMonth();
+  if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) age--;
+  return age;
+}
+
+function validateImageFile(file: File): string | null {
+  if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+    return 'Invalid file format. Please upload a JPG, JPEG, PNG, or WebP image.';
+  }
+  if (file.size > MAX_IMAGE_BYTES) {
+    return 'File size exceeds 5MB limit. Please choose a smaller image.';
+  }
+  return null;
+}
+
+function generateReferenceCode(): string {
+  const randomPart = Math.random().toString(36).substring(2, 7).toUpperCase();
+  const year = new Date().getFullYear();
+  return `BYSO-REG-${year}-${randomPart}`;
+}
+
+function getNextPlayerId(existingPlayers: PlayerRecord[]): string {
+  const year = new Date().getFullYear();
+  const prefix = `BYSO-${year}-`;
+  let maxSeq = 0;
+  for (const p of existingPlayers) {
+    if (p.playerId && p.playerId.startsWith(prefix)) {
+      const num = parseInt(p.playerId.replace(prefix, ''), 10);
+      if (!Number.isNaN(num) && num > maxSeq) maxSeq = num;
+    }
+  }
+  const nextSeq = String(maxSeq + 1).padStart(4, '0');
+  return `${prefix}${nextSeq}`;
+}
+
+// ============================================================================
+// 4. BRAND EMBLEM (GOLD SHIELD SVG)
+// ============================================================================
+function BysoShieldLogo({ size = 44 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 64 64"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-label="BYSO Italy Gold Shield Emblem"
+      className="shrink-0 drop-shadow"
+    >
+      <path
+        d="M32 4L54 13V31C54 45.2 44.6 56.5 32 60C19.4 56.5 10 45.2 10 31V13L32 4Z"
+        fill="#0B192C"
+        stroke="#D4AF37"
+        strokeWidth="3"
+      />
+      <path
+        d="M32 10L48 17V30.5C48 41.4 40.9 50.2 32 53.2C23.1 50.2 16 41.4 16 30.5V17L32 10Z"
+        stroke="#D4AF37"
+        strokeWidth="1.25"
+        strokeOpacity="0.65"
+      />
+      <circle cx="32" cy="31" r="9" stroke="#D4AF37" strokeWidth="2.2" />
+      <path
+        d="M32 22V40M23 31H41M25.6 24.6L38.4 37.4M38.4 24.6L25.6 37.4"
+        stroke="#D4AF37"
+        strokeWidth="1.5"
+      />
+    </svg>
+  );
+}
+
+function NeutralPlayerPlaceholder({ className = 'w-full h-full' }: { className?: string }) {
+  return (
+    <div
+      className={`${className} bg-[#E8ECF2] text-[#0B192C]/60 flex flex-col items-center justify-center select-none`}
+      aria-label="No profile photo uploaded"
+    >
+      <svg viewBox="0 0 64 64" className="w-12 h-12" fill="none">
+        <circle cx="32" cy="23" r="11" fill="currentColor" fillOpacity="0.35" />
+        <path
+          d="M12 54C12 43.5 20.9 36 32 36C43.1 36 52 43.5 52 54"
+          fill="currentColor"
+          fillOpacity="0.35"
+        />
+      </svg>
+      <span className="text-[11px] font-medium mt-1">No Photo</span>
+    </div>
+  );
+}
+
+// ============================================================================
+// 5. SECURITY RULES & SETUP DOCS (EMBEDDED IN ADMIN GUIDE TAB)
+// ============================================================================
+const FIRESTORE_RULES_TEXT = `rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function userRole() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+        : 'public';
+    }
+    function isAdmin() {
+      return userRole() in ['admin', 'super_admin'];
+    }
+
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow write: if isAdmin();
+    }
+
+    match /settings/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /announcements/{docId} {
+      allow read: if resource.data.published == true || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    match /registrations/{docId} {
+      allow create: if request.resource.data.status == 'pending'
+        && request.resource.data.fullName is string
+        && request.resource.data.city is string;
+      allow read, update, delete: if isAdmin();
+    }
+
+    match /players/{docId} {
+      allow read: if resource.data.approved == true || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    match /teams/{docId} {
+      allow read: if resource.data.status == 'approved' || isAdmin()
+        || (isSignedIn() && resource.data.ownerEmail == request.auth.token.email);
+      allow create: if isSignedIn() && request.resource.data.status == 'pending';
+      allow update: if isAdmin()
+        || (isSignedIn() && resource.data.ownerEmail == request.auth.token.email
+            && request.resource.data.status == resource.data.status);
+      allow delete: if isAdmin();
+    }
+
+    match /matches/{docId} {
+      allow read: if (resource.data.published == true && resource.data.status != 'Cancelled') || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    match /joinRequests/{docId} {
+      allow create: if isSignedIn() && request.resource.data.status == 'pending';
+      allow read, update: if isAdmin() || isSignedIn();
+      allow delete: if isAdmin();
+    }
+
+    match /invitations/{docId} {
+      allow read, create, update: if isAdmin() || isSignedIn();
+      allow delete: if isAdmin();
+    }
+  }
+}`;
+
+const STORAGE_RULES_TEXT = `rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isImage() {
+      return request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+    function under5MB() {
+      return request.resource.size < 5 * 1024 * 1024;
+    }
+
+    // Pending registration uploads: only authenticated or size/type-checked upload; admin reads
+    match /registrations/{fileName} {
+      allow write: if isImage() && under5MB();
+      allow read: if request.auth != null;
+    }
+
+    // Approved public assets
+    match /players/{fileName} {
+      allow read: if true;
+      allow write: if request.auth != null && isImage() && under5MB();
+    }
+    match /teams/{fileName} {
+      allow read: if true;
+      allow write: if request.auth != null && isImage() && under5MB();
+    }
+  }
+}`;
+
+const ENV_EXAMPLE_TEXT = `VITE_FIREBASE_API_KEY=
+VITE_FIREBASE_AUTH_DOMAIN=
+VITE_FIREBASE_PROJECT_ID=
+VITE_FIREBASE_STORAGE_BUCKET=
+VITE_FIREBASE_MESSAGING_SENDER_ID=
+VITE_FIREBASE_APP_ID=`;
+
+// ============================================================================
+// 6. MAIN APPLICATION COMPONENT
+// ============================================================================
+type PageKey =
+  | 'home'
+  | 'about'
+  | 'players'
+  | 'teams'
+  | 'matches'
+  | 'registration'
+  | 'contact'
+  | 'team-owner'
+  | 'admin-login'
+  | 'admin';
+
+export default function App() {
+  // Navigation & UI state
+  const [page, setPage] = useState<PageKey>('home');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [toast, setToast] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
+
+  // Firebase Config & Connection state (starts DISCONNECTED in sandbox mode until configured)
+  const [firebaseConfig, setFirebaseConfig] = useState<FirebaseConfigInput>(FIREBASE_CONFIG_TEMPLATE);
+  const [firebaseReady, setFirebaseReady] = useState(false);
+  const [firebaseError, setFirebaseError] = useState<string | null>(null);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [currentRole, setCurrentRole] = useState<UserRole>('public');
+
+  // Firebase instances ref
+  const fbRef = useRef<{
+    app: FirebaseApp;
+    auth: Auth;
+    db: Firestore;
+    storage: FirebaseStorage;
+  } | null>(null);
+
+  // Empty-by-default collections (NO FAKE DATA)
+  const [settings, setSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
+  const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
+  const [registrations, setRegistrations] = useState<RegistrationRecord[]>([]);
+  const [players, setPlayers] = useState<PlayerRecord[]>([]);
+  const [teams, setTeams] = useState<TeamRecord[]>([]);
+  const [matches, setMatches] = useState<MatchRecord[]>([]);
+  const [joinRequests, setJoinRequests] = useState<JoinRequestRecord[]>([]);
+  const [invitations, setInvitations] = useState<InvitationRecord[]>([]);
+
+  // Detail modals / drawers
+  const [selectedPlayer, setSelectedPlayer] = useState<PlayerRecord | null>(null);
+  const [selectedTeam, setSelectedTeam] = useState<TeamRecord | null>(null);
+  const [selectedMatch, setSelectedMatch] = useState<MatchRecord | null>(null);
+
+  // Filters
+  const [playerSearch, setPlayerSearch] = useState('');
+  const [playerCityFilter, setPlayerCityFilter] = useState('ALL');
+  const [playerTeamFilter, setPlayerTeamFilter] = useState('ALL');
+  const [teamSearch, setTeamSearch] = useState('');
+  const [teamCityFilter, setTeamCityFilter] = useState('ALL');
+  const [matchStatusFilter, setMatchStatusFilter] = useState<'ALL' | MatchStatus>('ALL');
+
+  // Registration Form state
+  const [regName, setRegName] = useState('');
+  const [regPhone, setRegPhone] = useState('');
+  const [regDob, setRegDob] = useState('');
+  const [regCitySelect, setRegCitySelect] = useState<string>('Bolzano');
+  const [regCustomCity, setRegCustomCity] = useState('');
+  const [regGuardianConsent, setRegGuardianConsent] = useState(false);
+  const [regPhotoFile, setRegPhotoFile] = useState<File | null>(null);
+  const [regPhotoPreview, setRegPhotoPreview] = useState<string>('');
+  const [regError, setRegError] = useState<string | null>(null);
+  const [regSubmitting, setRegSubmitting] = useState(false);
+  const [regSubmittedRef, setRegSubmittedRef] = useState<string | null>(null);
+
+  // Team Creation Form (for Team Owners / Authorised users)
+  const [teamName, setTeamName] = useState('');
+  const [teamCity, setTeamCity] = useState<string>('Bolzano');
+  const [teamDesc, setTeamDesc] = useState('');
+  const [teamOwnerName, setTeamOwnerName] = useState('');
+  const [teamOwnerEmail, setTeamOwnerEmail] = useState('');
+  const [teamLogoFile, setTeamLogoFile] = useState<File | null>(null);
+  const [teamLogoPreview, setTeamLogoPreview] = useState('');
+  const [teamPhotoFile, setTeamPhotoFile] = useState<File | null>(null);
+  const [teamPhotoPreview, setTeamPhotoPreview] = useState('');
+
+  // Admin Login state (NO hardcoded passwords)
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [loginLoading, setLoginLoading] = useState(false);
+
+  // Admin Dashboard tabs & forms
+  const [adminTab, setAdminTab] = useState<
+    'overview' | 'players' | 'teams' | 'matches' | 'content' | 'setup'
+  >('overview');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Admin Match Form
+  const [matchTeamA, setMatchTeamA] = useState('');
+  const [matchTeamB, setMatchTeamB] = useState('');
+  const [matchDate, setMatchDate] = useState('');
+  const [matchTime, setMatchTime] = useState('');
+  const [matchVenue, setMatchVenue] = useState('');
+  const [matchCity, setMatchCity] = useState<string>('Bolzano');
+  const [matchDesc, setMatchDesc] = useState('');
+  const [matchStatus, setMatchStatus] = useState<MatchStatus>('Upcoming');
+  const [matchPublished, setMatchPublished] = useState(true);
+  const [editingMatchId, setEditingMatchId] = useState<string | null>(null);
+
+  // Admin Announcement Form
+  const [annTitle, setAnnTitle] = useState('');
+  const [annBody, setAnnBody] = useState('');
+
+  // Admin Settings draft
+  const [settingsDraft, setSettingsDraft] = useState<SiteSettings>(DEFAULT_SETTINGS);
+
+  // Team Owner active email filter (when in disconnected sandbox mode, lets owner test their own team)
+  const [ownerSessionEmail, setOwnerSessionEmail] = useState('');
+
+  const showToast = (type: 'success' | 'error' | 'info', message: string) => {
+    setToast({ type, message });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.message === message ? null : prev));
+    }, 4500);
+  };
+
+  // ==========================================================================
+  // FIREBASE INITIALISATION & REAL-TIME LISTENERS
+  // ==========================================================================
+  const connectFirebase = (cfg: FirebaseConfigInput) => {
+    try {
+      if (!isFirebaseConfigured(cfg)) {
+        setFirebaseReady(false);
+        setFirebaseError('Enter all required Firebase project keys to connect.');
+        return;
+      }
+      const app =
+        getApps().length > 0
+          ? getApps()[0]
+          : initializeApp({
+              apiKey: cfg.apiKey.trim(),
+              authDomain: cfg.authDomain.trim(),
+              projectId: cfg.projectId.trim(),
+              storageBucket: cfg.storageBucket.trim(),
+              messagingSenderId: cfg.messagingSenderId.trim(),
+              appId: cfg.appId.trim(),
+            });
+      const auth = getAuth(app);
+      const db = getFirestore(app);
+      const storage = getStorage(app);
+      fbRef.current = { app, auth, db, storage };
+      setFirebaseReady(true);
+      setFirebaseError(null);
+      showToast('success', 'Connected to Firebase project.');
+    } catch (err) {
+      setFirebaseReady(false);
+      setFirebaseError(err instanceof Error ? err.message : 'Firebase initialisation failed.');
+      showToast('error', 'Failed to initialise Firebase.');
+    }
+  };
+
+  useEffect(() => {
+    if (!firebaseReady || !fbRef.current) return;
+    const { auth, db } = fbRef.current;
+
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      setAuthUser(user);
+      if (!user) {
+        setCurrentRole('public');
+        return;
+      }
+      // Check Firestore users/{uid} for server-enforced role
+      try {
+        const unsubUser = onSnapshot(doc(db, 'users', user.uid), (snap) => {
+          const role = (snap.data()?.role as UserRole) || 'player';
+          setCurrentRole(role);
+        });
+        return () => unsubUser();
+      } catch {
+        setCurrentRole('player');
+      }
+    });
+
+    const unsubSettings = onSnapshot(doc(db, 'settings', 'main'), (snap) => {
+      if (snap.exists()) {
+        const merged = { ...DEFAULT_SETTINGS, ...(snap.data() as Partial<SiteSettings>) };
+        setSettings(merged);
+        setSettingsDraft(merged);
+      }
+    });
+
+    const unsubAnn = onSnapshot(
+      query(collection(db, 'announcements'), orderBy('createdAt', 'desc')),
+      (snap) => {
+        setAnnouncements(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AnnouncementRecord, 'id'>) })));
+      }
+    );
+
+    const unsubPlayers = onSnapshot(collection(db, 'players'), (snap) => {
+      setPlayers(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PlayerRecord, 'id'>) })));
+    });
+
+    const unsubTeams = onSnapshot(collection(db, 'teams'), (snap) => {
+      setTeams(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TeamRecord, 'id'>) })));
+    });
+
+    const unsubMatches = onSnapshot(collection(db, 'matches'), (snap) => {
+      setMatches(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MatchRecord, 'id'>) })));
+    });
+
+    const unsubRegs = onSnapshot(collection(db, 'registrations'), (snap) => {
+      setRegistrations(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RegistrationRecord, 'id'>) })));
+    });
+
+    const unsubJR = onSnapshot(collection(db, 'joinRequests'), (snap) => {
+      setJoinRequests(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<JoinRequestRecord, 'id'>) })));
+    });
+
+    const unsubInv = onSnapshot(collection(db, 'invitations'), (snap) => {
+      setInvitations(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InvitationRecord, 'id'>) })));
+    });
+
+    return () => {
+      unsubAuth();
+      unsubSettings();
+      unsubAnn();
+      unsubPlayers();
+      unsubTeams();
+      unsubMatches();
+      unsubRegs();
+      unsubJR();
+      unsubInv();
+    };
+  }, [firebaseReady]);
+
+  // Helper to upload image to Firebase Storage or read as data URL in disconnected sandbox mode
+  const uploadMediaFile = async (file: File, folder: string): Promise<string> => {
+    const validationErr = validateImageFile(file);
+    if (validationErr) throw new Error(validationErr);
+
+    if (firebaseReady && fbRef.current) {
+      const safeName = `${Date.now()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const storageRef = ref(fbRef.current.storage, `${folder}/${safeName}`);
+      await uploadBytes(storageRef, file, { contentType: file.type });
+      return getDownloadURL(storageRef);
+    }
+
+    // Disconnected sandbox fallback (in-memory only, NOT persisted as fake DB)
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read image file.'));
+      reader.readAsDataURL(file);
+    });
+  };
+
+  // ==========================================================================
+  // DERIVED APPROVED & PUBLISHED DATA
+  // ==========================================================================
+  const approvedPlayers = useMemo(
+    () => players.filter((p) => p.approved && !p.suspended),
+    [players]
+  );
+
+  const approvedTeams = useMemo(
+    () => teams.filter((t) => t.status === 'approved'),
+    [teams]
+  );
+
+  const publishedMatches = useMemo(
+    () => matches.filter((m) => m.published && m.status !== 'Cancelled'),
+    [matches]
+  );
+
+  const publishedAnnouncements = useMemo(
+    () => announcements.filter((a) => a.published),
+    [announcements]
+  );
+
+  const pendingRegistrations = useMemo(
+    () => registrations.filter((r) => r.status === 'pending' || r.status === 'correction_requested'),
+    [registrations]
+  );
+
+  const pendingTeams = useMemo(
+    () => teams.filter((t) => t.status === 'pending'),
+    [teams]
+  );
+
+  const isAdminAuthenticated =
+    currentRole === 'admin' || currentRole === 'super_admin';
+
+  // ==========================================================================
+  // REGISTRATION HANDLERS
+  // ==========================================================================
+  const regAge = calculateAge(regDob);
+  const regUnder18 = regAge !== null && regAge < 18;
+
+  const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setRegError(null);
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const err = validateImageFile(file);
+    if (err) {
+      setRegError(err);
+      return;
+    }
+    setRegPhotoFile(file);
+    setRegPhotoPreview(URL.createObjectURL(file));
+  };
+
+  const handleRegistrationSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRegError(null);
+
+    const cleanName = sanitizeText(regName);
+    const cleanPhone = sanitizeText(regPhone);
+    const finalCity =
+      regCitySelect === 'Other' ? sanitizeText(regCustomCity) : regCitySelect;
+
+    if (!cleanName || cleanName.length < 2) {
+      setRegError('Please enter your full name.');
+      return;
+    }
+    if (!cleanPhone) {
+      setRegError('Please enter a contact number.');
+      return;
+    }
+    if (!regDob) {
+      setRegError('Please enter your date of birth.');
+      return;
+    }
+    if (!finalCity) {
+      setRegError('Please select or enter your city.');
+      return;
+    }
+    if (regUnder18 && !regGuardianConsent) {
+      setRegError('Parent/guardian consent is required for players under 18.');
+      return;
+    }
+
+    setRegSubmitting(true);
+    try {
+      let photoUrl = '';
+      if (regPhotoFile) {
+        photoUrl = await uploadMediaFile(regPhotoFile, 'registrations');
+      }
+
+      const referenceCode = generateReferenceCode();
+      const record: RegistrationRecord = {
+        id: `reg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        referenceCode,
+        fullName: cleanName,
+        photoUrl,
+        contactNumber: cleanPhone,
+        dateOfBirth: regDob,
+        isUnder18: Boolean(regUnder18),
+        guardianConsent: Boolean(regGuardianConsent),
+        city: finalCity,
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+      };
+
+      if (firebaseReady && fbRef.current) {
+        await setDoc(doc(fbRef.current.db, 'registrations', record.id), {
+          ...record,
+          serverCreatedAt: serverTimestamp(),
+        });
+      } else {
+        setRegistrations((prev) => [record, ...prev]);
+      }
+
+      setRegSubmittedRef(referenceCode);
+      setRegName('');
+      setRegPhone('');
+      setRegDob('');
+      setRegCustomCity('');
+      setRegGuardianConsent(false);
+      setRegPhotoFile(null);
+      setRegPhotoPreview('');
+      showToast('success', `Registration submitted (${referenceCode}). Awaiting Admin approval.`);
+    } catch (err) {
+      setRegError(err instanceof Error ? err.message : 'Submission failed.');
+    } finally {
+      setRegSubmitting(false);
+    }
+  };
+
+  // ==========================================================================
+  // ADMIN PLAYER APPROVAL & MANAGEMENT
+  // ==========================================================================
+  const handleRegistrationDecision = async (
+    reg: RegistrationRecord,
+    decision: 'approved' | 'rejected' | 'correction_requested',
+    notes = ''
+  ) => {
+    try {
+      const updatedReg: RegistrationRecord = {
+        ...reg,
+        status: decision,
+        adminNotes: notes,
+      };
+
+      if (decision === 'approved') {
+        const assignedPlayerId = reg.playerId || getNextPlayerId(players);
+        updatedReg.playerId = assignedPlayerId;
+
+        const playerRecord: PlayerRecord = {
+          id: `player-${reg.id}`,
+          playerId: assignedPlayerId,
+          fullName: reg.fullName,
+          photoUrl: reg.photoUrl,
+          city: reg.city,
+          teamId: reg.teamId || null,
+          teamName: null,
+          approved: true,
+          suspended: false,
+          createdAt: new Date().toISOString(),
+        };
+
+        if (firebaseReady && fbRef.current) {
+          await setDoc(doc(fbRef.current.db, 'registrations', reg.id), updatedReg);
+          await setDoc(doc(fbRef.current.db, 'players', playerRecord.id), playerRecord);
+        } else {
+          setRegistrations((prev) => prev.map((r) => (r.id === reg.id ? updatedReg : r)));
+          setPlayers((prev) => {
+            const exists = prev.some((p) => p.id === playerRecord.id);
+            return exists
+              ? prev.map((p) => (p.id === playerRecord.id ? playerRecord : p))
+              : [playerRecord, ...prev];
+          });
+        }
+        showToast('success', `Approved ${reg.fullName} — ID ${assignedPlayerId}`);
+      } else {
+        if (firebaseReady && fbRef.current) {
+          await setDoc(doc(fbRef.current.db, 'registrations', reg.id), updatedReg);
+        } else {
+          setRegistrations((prev) => prev.map((r) => (r.id === reg.id ? updatedReg : r)));
+        }
+        showToast('info', `Registration marked as ${decision.replace('_', ' ')}.`);
+      }
+    } catch {
+      showToast('error', 'Failed to update registration.');
+    }
+  };
+
+  const handleAssignPlayerToTeam = async (player: PlayerRecord, teamId: string) => {
+    const team = teams.find((t) => t.id === teamId) || null;
+    const updatedPlayer: PlayerRecord = {
+      ...player,
+      teamId: team ? team.id : null,
+      teamName: team ? team.name : null,
+    };
+
+    if (firebaseReady && fbRef.current) {
+      await updateDoc(doc(fbRef.current.db, 'players', player.id), {
+        teamId: updatedPlayer.teamId,
+        teamName: updatedPlayer.teamName,
+      });
+    } else {
+      setPlayers((prev) => prev.map((p) => (p.id === player.id ? updatedPlayer : p)));
+    }
+    showToast('success', team ? `Assigned ${player.fullName} to ${team.name}` : 'Removed team assignment.');
+  };
+
+  const handleToggleSuspendPlayer = async (player: PlayerRecord) => {
+    const nextSuspended = !player.suspended;
+    if (firebaseReady && fbRef.current) {
+      await updateDoc(doc(fbRef.current.db, 'players', player.id), { suspended: nextSuspended });
+    } else {
+      setPlayers((prev) =>
+        prev.map((p) => (p.id === player.id ? { ...p, suspended: nextSuspended } : p))
+      );
+    }
+    showToast('info', nextSuspended ? 'Player profile suspended.' : 'Player profile reinstated.');
+  };
+
+  // ==========================================================================
+  // TEAM CREATION, APPROVAL & OWNER ACTIONS
+  // ==========================================================================
+  const handleCreateTeamApplication = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = sanitizeText(teamName);
+    const cleanOwner = sanitizeText(teamOwnerName);
+    const cleanEmail = sanitizeText(teamOwnerEmail);
+    if (!cleanName || !cleanOwner) {
+      showToast('error', 'Team Name and Team Owner Name are required.');
+      return;
+    }
+
+    try {
+      const logoUrl = teamLogoFile ? await uploadMediaFile(teamLogoFile, 'teams') : '';
+      const teamPhotoUrl = teamPhotoFile ? await uploadMediaFile(teamPhotoFile, 'teams') : '';
+
+      const newTeam: TeamRecord = {
+        id: `team-${Date.now()}`,
+        name: cleanName,
+        logoUrl,
+        teamPhotoUrl,
+        homeCity: teamCity,
+        description: sanitizeText(teamDesc),
+        ownerName: cleanOwner,
+        ownerEmail: cleanEmail.toLowerCase(),
+        status: 'pending',
+        memberIds: [],
+        createdAt: new Date().toISOString(),
+      };
+
+      if (firebaseReady && fbRef.current) {
+        await setDoc(doc(fbRef.current.db, 'teams', newTeam.id), newTeam);
+      } else {
+        setTeams((prev) => [newTeam, ...prev]);
+      }
+
+      setTeamName('');
+      setTeamDesc('');
+      setTeamLogoFile(null);
+      setTeamLogoPreview('');
+      setTeamPhotoFile(null);
+      setTeamPhotoPreview('');
+      showToast('success', 'Team application submitted for Admin approval.');
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Could not submit team.');
+    }
+  };
+
+  const handleTeamStatus = async (team: TeamRecord, status: 'approved' | 'rejected') => {
+    if (firebaseReady && fbRef.current) {
+      await updateDoc(doc(fbRef.current.db, 'teams', team.id), { status });
+    } else {
+      setTeams((prev) => prev.map((t) => (t.id === team.id ? { ...t, status } : t)));
+    }
+    showToast('success', `Team ${team.name} ${status}.`);
+  };
+
+  const handleSendInvitation = async (team: TeamRecord, player: PlayerRecord) => {
+    const inv: InvitationRecord = {
+      id: `inv-${Date.now()}-${player.id}`,
+      teamId: team.id,
+      teamName: team.name,
+      playerDocId: player.id,
+      playerId: player.playerId,
+      playerName: player.fullName,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    if (firebaseReady && fbRef.current) {
+      await setDoc(doc(fbRef.current.db, 'invitations', inv.id), inv);
+    } else {
+      setInvitations((prev) => [inv, ...prev]);
+    }
+    showToast('success', `Invitation sent to ${player.fullName} (${player.playerId}).`);
+  };
+
+  const handleSubmitJoinRequest = async (team: TeamRecord, player: PlayerRecord) => {
+    const jr: JoinRequestRecord = {
+      id: `jr-${Date.now()}-${player.id}`,
+      teamId: team.id,
+      playerDocId: player.id,
+      playerId: player.playerId,
+      playerName: player.fullName,
+      city: player.city,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    if (firebaseReady && fbRef.current) {
+      await setDoc(doc(fbRef.current.db, 'joinRequests', jr.id), jr);
+    } else {
+      setJoinRequests((prev) => [jr, ...prev]);
+    }
+    showToast('success', `Join request sent to ${team.name}. Awaiting approval.`);
+  };
+
+  const handleJoinRequestDecision = async (jr: JoinRequestRecord, decision: 'approved' | 'rejected') => {
+    if (firebaseReady && fbRef.current) {
+      await updateDoc(doc(fbRef.current.db, 'joinRequests', jr.id), { status: decision });
+    } else {
+      setJoinRequests((prev) => prev.map((r) => (r.id === jr.id ? { ...r, status: decision } : r)));
+    }
+    if (decision === 'approved') {
+      const team = teams.find((t) => t.id === jr.teamId);
+      const player = players.find((p) => p.id === jr.playerDocId);
+      if (team && player) {
+        await handleAssignPlayerToTeam(player, team.id);
+      }
+    }
+    showToast('info', `Join request ${decision}.`);
+  };
+
+  // ==========================================================================
+  // MATCH MANAGEMENT HANDLERS
+  // ==========================================================================
+  const handleSaveMatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!matchTeamA || !matchTeamB) {
+      showToast('error', 'Select both Team A and Team B from approved teams.');
+      return;
+    }
+    if (matchTeamA === matchTeamB) {
+      showToast('error', 'Cannot select the same team as both opponents.');
+      return;
+    }
+    if (!matchDate || !matchTime || !matchVenue) {
+      showToast('error', 'Match date, time, and venue are required.');
+      return;
+    }
+
+    const teamA = approvedTeams.find((t) => t.id === matchTeamA);
+    const teamB = approvedTeams.find((t) => t.id === matchTeamB);
+    if (!teamA || !teamB) {
+      showToast('error', 'Both teams must be approved.');
+      return;
+    }
+
+    const record: MatchRecord = {
+      id: editingMatchId || `match-${Date.now()}`,
+      teamAId: teamA.id,
+      teamAName: teamA.name,
+      teamALogoUrl: teamA.logoUrl,
+      teamBId: teamB.id,
+      teamBName: teamB.name,
+      teamBLogoUrl: teamB.logoUrl,
+      date: matchDate,
+      time: matchTime,
+      venue: sanitizeText(matchVenue),
+      city: matchCity,
+      description: sanitizeText(matchDesc),
+      status: matchStatus,
+      published: matchStatus === 'Cancelled' ? false : matchPublished,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (firebaseReady && fbRef.current) {
+      await setDoc(doc(fbRef.current.db, 'matches', record.id), record, { merge: true });
+    } else {
+      setMatches((prev) => {
+        const exists = prev.some((m) => m.id === record.id);
+        return exists ? prev.map((m) => (m.id === record.id ? { ...m, ...record } : m)) : [record, ...prev];
+      });
+    }
+
+    setEditingMatchId(null);
+    setMatchTeamA('');
+    setMatchTeamB('');
+    setMatchDate('');
+    setMatchTime('');
+    setMatchVenue('');
+    setMatchDesc('');
+    setMatchStatus('Upcoming');
+    setMatchPublished(true);
+    showToast('success', editingMatchId ? 'Match updated.' : 'Match published.');
+  };
+
+  const handleEditMatchLoad = (m: MatchRecord) => {
+    setEditingMatchId(m.id);
+    setMatchTeamA(m.teamAId);
+    setMatchTeamB(m.teamBId);
+    setMatchDate(m.date);
+    setMatchTime(m.time);
+    setMatchVenue(m.venue);
+    setMatchCity(m.city);
+    setMatchDesc(m.description);
+    setMatchStatus(m.status);
+    setMatchPublished(m.published);
+    setAdminTab('matches');
+  };
+
+  const handleUpdateMatchResult = async (match: MatchRecord, scoreA: number, scoreB: number) => {
+    const patch: Partial<MatchRecord> = { scoreA, scoreB, status: 'Completed' };
+    if (firebaseReady && fbRef.current) {
+      await updateDoc(doc(fbRef.current.db, 'matches', match.id), patch);
+    } else {
+      setMatches((prev) => prev.map((m) => (m.id === match.id ? { ...m, ...patch } : m)));
+    }
+    showToast('success', 'Match result saved and marked Completed.');
+  };
+
+  const handleCancelMatch = async (match: MatchRecord) => {
+    const patch: Partial<MatchRecord> = { status: 'Cancelled', published: false };
+    if (firebaseReady && fbRef.current) {
+      await updateDoc(doc(fbRef.current.db, 'matches', match.id), patch);
+    } else {
+      setMatches((prev) => prev.map((m) => (m.id === match.id ? { ...m, ...patch } : m)));
+    }
+    showToast('info', 'Match cancelled and removed from public upcoming fixtures.');
+  };
+
+  const handleDeleteMatch = async (matchId: string) => {
+    if (firebaseReady && fbRef.current) {
+      await deleteDoc(doc(fbRef.current.db, 'matches', matchId));
+    } else {
+      setMatches((prev) => prev.filter((m) => m.id !== matchId));
+    }
+    showToast('info', 'Match deleted.');
+  };
+
+  // ==========================================================================
+  // CONTENT & SETTINGS HANDLERS
+  // ==========================================================================
+  const handleAddAnnouncement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!annTitle.trim() || !annBody.trim()) return;
+    const item: AnnouncementRecord = {
+      id: `ann-${Date.now()}`,
+      title: sanitizeText(annTitle),
+      body: sanitizeText(annBody),
+      published: true,
+      createdAt: new Date().toISOString(),
+    };
+    if (firebaseReady && fbRef.current) {
+      await setDoc(doc(fbRef.current.db, 'announcements', item.id), item);
+    } else {
+      setAnnouncements((prev) => [item, ...prev]);
+    }
+    setAnnTitle('');
+    setAnnBody('');
+    showToast('success', 'Announcement published.');
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (firebaseReady && fbRef.current) {
+      await setDoc(doc(fbRef.current.db, 'settings', 'main'), settingsDraft, { merge: true });
+    }
+    setSettings(settingsDraft);
+    showToast('success', 'Organisation settings saved.');
+  };
+
+  // ==========================================================================
+  // AUTH HANDLERS
+  // ==========================================================================
+  const handleAdminLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError(null);
+    if (!loginEmail.trim() || !loginPassword) {
+      setLoginError('Enter your administrator email and password.');
+      return;
+    }
+    if (!firebaseReady || !fbRef.current) {
+      setLoginError(
+        'Firebase is not connected yet. Configure Firebase in Admin > Setup & Rules (or use the Sandbox Admin unlock button below for local UI testing).'
+      );
+      return;
+    }
+    setLoginLoading(true);
+    try {
+      await signInWithEmailAndPassword(fbRef.current.auth, loginEmail.trim(), loginPassword);
+      setLoginPassword('');
+      setPage('admin');
+      showToast('success', 'Signed in to Firebase Authentication.');
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (firebaseReady && fbRef.current) {
+      await signOut(fbRef.current.auth);
+    }
+    setCurrentRole('public');
+    setAuthUser(null);
+    setPage('home');
+    showToast('info', 'Signed out.');
+  };
+
+  const copyText = (key: string, value: string) => {
+    navigator.clipboard?.writeText(value);
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey(null), 1800);
+  };
+
+  // ==========================================================================
+  // FILTERED DIRECTORIES
+  // ==========================================================================
+  const filteredPlayers = useMemo(() => {
+    return approvedPlayers.filter((p) => {
+      const matchName =
+        !playerSearch.trim() ||
+        p.fullName.toLowerCase().includes(playerSearch.toLowerCase()) ||
+        p.playerId.toLowerCase().includes(playerSearch.toLowerCase());
+      const matchCity = playerCityFilter === 'ALL' || p.city === playerCityFilter;
+      const matchTeam =
+        playerTeamFilter === 'ALL' ||
+        (playerTeamFilter === 'UNASSIGNED' ? !p.teamId : p.teamId === playerTeamFilter);
+      return matchName && matchCity && matchTeam;
+    });
+  }, [approvedPlayers, playerSearch, playerCityFilter, playerTeamFilter]);
+
+  const filteredTeams = useMemo(() => {
+    return approvedTeams.filter((t) => {
+      const matchName =
+        !teamSearch.trim() || t.name.toLowerCase().includes(teamSearch.toLowerCase());
+      const matchCity = teamCityFilter === 'ALL' || t.homeCity === teamCityFilter;
+      return matchName && matchCity;
+    });
+  }, [approvedTeams, teamSearch, teamCityFilter]);
+
+  const filteredMatches = useMemo(() => {
+    return publishedMatches.filter((m) =>
+      matchStatusFilter === 'ALL' ? true : m.status === matchStatusFilter
+    );
+  }, [publishedMatches, matchStatusFilter]);
+
+  const navItems: { key: PageKey; label: string }[] = [
+    { key: 'home', label: 'Home' },
+    { key: 'about', label: 'About BYSO' },
+    { key: 'players', label: 'Players' },
+    { key: 'teams', label: 'Teams' },
+    { key: 'matches', label: 'Matches' },
+    { key: 'registration', label: 'Registration' },
+    { key: 'contact', label: 'Contact' },
+  ];
+
+  // ==========================================================================
+  // RENDER
+  // ==========================================================================
+  return (
+    <div className="min-h-screen flex flex-col bg-[#F4F6F9] text-[#0B192C] font-sans">
+      {/* CONNECTION STATUS BANNER (Clearly labeled disconnected sandbox until Firebase configured) */}
+      <div className="bg-[#07111E] text-white/90 text-xs px-4 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-[#D4AF37]/30">
+        <div className="flex items-center gap-2">
+          <span
+            className={`inline-block w-2 h-2 rounded-full ${
+              firebaseReady ? 'bg-emerald-400' : 'bg-amber-400'
+            }`}
+          />
+          <span>
+            {firebaseReady
+              ? `Firebase Connected (${firebaseConfig.projectId})`
+              : 'Disconnected Sandbox Mode — No Firebase project configured. Zero fake data loaded.'}
+          </span>
+        </div>
+        <button
+          onClick={() => {
+            setPage(isAdminAuthenticated ? 'admin' : 'admin-login');
+            setAdminTab('setup');
+          }}
+          className="text-[#D4AF37] hover:underline font-medium flex items-center gap-1"
+        >
+          <Database className="w-3.5 h-3.5" />
+          Firebase Setup & Rules
+        </button>
+      </div>
+
+      {/* TOAST NOTIFICATION */}
+      {toast && (
+        <div
+          role="status"
+          className={`fixed bottom-5 right-5 z-50 max-w-sm px-4 py-3 rounded-lg shadow-xl border text-sm font-medium flex items-center gap-2.5 ${
+            toast.type === 'success'
+              ? 'bg-[#0B192C] text-white border-[#D4AF37]'
+              : toast.type === 'error'
+              ? 'bg-red-950 text-red-100 border-red-400'
+              : 'bg-white text-[#0B192C] border-[#0B192C]/20'
+          }`}
+        >
+          {toast.type === 'success' && <CheckCircle2 className="w-4 h-4 text-[#D4AF37] shrink-0" />}
+          {toast.type === 'error' && <AlertTriangle className="w-4 h-4 text-red-300 shrink-0" />}
+          <span>{toast.message}</span>
+        </div>
+      )}
+
+      {/* HEADER & NAVIGATION */}
+      <header className="sticky top-0 z-40 bg-[#0B192C] text-white shadow-lg border-b border-[#D4AF37]/25">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between gap-4">
+          <button
+            onClick={() => setPage('home')}
+            className="flex items-center gap-3 text-left group"
+          >
+            <BysoShieldLogo size={46} />
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-extrabold tracking-wide text-lg text-white">
+                  BYSO ITALY
+                </span>
+                <span className="text-[10px] uppercase tracking-widest px-1.5 py-0.5 rounded bg-[#D4AF37]/20 text-[#D4AF37] font-semibold">
+                  Bolzano
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-300 hidden sm:block">
+                Bangladesh Youth Sports Organisation
+              </p>
+            </div>
+          </button>
+
+          {/* Desktop Nav */}
+          <nav className="hidden lg:flex items-center gap-1">
+            {navItems.map((item) => (
+              <button
+                key={item.key}
+                onClick={() => setPage(item.key)}
+                className={`px-3 py-2 rounded-md text-sm font-medium transition ${
+                  page === item.key
+                    ? 'bg-[#D4AF37] text-[#0B192C] font-semibold'
+                    : 'text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+            <button
+              onClick={() => setPage('team-owner')}
+              className={`ml-1 px-3 py-2 rounded-md text-sm font-medium border transition ${
+                page === 'team-owner'
+                  ? 'border-[#D4AF37] bg-[#D4AF37]/20 text-[#D4AF37]'
+                  : 'border-white/20 text-slate-200 hover:border-[#D4AF37]/60'
+              }`}
+            >
+              Owner Portal
+            </button>
+            <button
+              onClick={() => setPage(isAdminAuthenticated ? 'admin' : 'admin-login')}
+              className="ml-2 px-3.5 py-2 rounded-md text-sm font-semibold bg-white/10 hover:bg-[#D4AF37] hover:text-[#0B192C] border border-[#D4AF37]/50 text-[#D4AF37] flex items-center gap-1.5 transition"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              {isAdminAuthenticated ? 'Admin Dashboard' : 'Admin Login'}
+            </button>
+          </nav>
+
+          {/* Mobile Hamburger */}
+          <button
+            onClick={() => setMobileMenuOpen((v) => !v)}
+            className="lg:hidden p-2 rounded-md text-slate-200 hover:bg-white/10"
+            aria-label="Toggle Menu"
+          >
+            {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+          </button>
+        </div>
+
+        {/* Mobile Drawer */}
+        {mobileMenuOpen && (
+          <div className="lg:hidden bg-[#081322] border-t border-white/10 px-4 py-4 space-y-1">
+            {navItems.map((item) => (
+              <button
+                key={item.key}
+                onClick={() => {
+                  setPage(item.key);
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full text-left px-3 py-2.5 rounded-md text-sm font-medium ${
+                  page === item.key ? 'bg-[#D4AF37] text-[#0B192C]' : 'text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+            <button
+              onClick={() => {
+                setPage('team-owner');
+                setMobileMenuOpen(false);
+              }}
+              className="w-full text-left px-3 py-2.5 rounded-md text-sm font-medium text-slate-200 hover:bg-white/10"
+            >
+              Team Owner Dashboard
+            </button>
+            <button
+              onClick={() => {
+                setPage(isAdminAuthenticated ? 'admin' : 'admin-login');
+                setMobileMenuOpen(false);
+              }}
+              className="w-full text-left px-3 py-2.5 rounded-md text-sm font-semibold text-[#D4AF37] bg-white/5 border border-[#D4AF37]/40 flex items-center gap-2 mt-2"
+            >
+              <Lock className="w-4 h-4" />
+              {isAdminAuthenticated ? 'Admin Dashboard' : 'Private Admin Login'}
+            </button>
+          </div>
+        )}
+      </header>
+
+      {/* MAIN CONTENT */}
+      <main className="flex-1">
+        {/* ================================================================== */}
+        {/* 1. HOME PAGE                                                       */}
+        {/* ================================================================== */}
+        {page === 'home' && (
+          <div>
+            {/* Hero */}
+            <section className="bg-gradient-to-br from-[#0B192C] via-[#102440] to-[#07111E] text-white py-16 sm:py-24 px-4 border-b-4 border-[#D4AF37]">
+              <div className="max-w-7xl mx-auto grid lg:grid-cols-12 gap-10 items-center">
+                <div className="lg:col-span-8 space-y-6">
+                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#D4AF37] text-xs font-semibold uppercase tracking-wider">
+                    <MapPin className="w-3.5 h-3.5" />
+                    {settings.mainLocation} • {settings.organisationName}
+                  </div>
+                  <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight leading-tight">
+                    {settings.tagline}
+                  </h1>
+                  <p className="text-base sm:text-lg text-slate-300 max-w-2xl leading-relaxed">
+                    {settings.heroSubtitle}
+                  </p>
+                  <div className="flex flex-wrap gap-3 pt-2">
+                    <button
+                      onClick={() => setPage('registration')}
+                      className="px-6 py-3.5 rounded-lg bg-[#D4AF37] hover:bg-[#c39d27] text-[#0B192C] font-bold text-sm sm:text-base shadow-lg transition flex items-center gap-2"
+                    >
+                      <UserPlus className="w-5 h-5" />
+                      Player Registration
+                    </button>
+                    <button
+                      onClick={() => setPage('players')}
+                      className="px-6 py-3.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold text-sm sm:text-base border border-white/25 transition flex items-center gap-2"
+                    >
+                      <Users className="w-5 h-5" />
+                      Player Directory
+                    </button>
+                  </div>
+                </div>
+
+                {/* Federation Stats Card (Zero fake records; reflects real DB counts) */}
+                <div className="lg:col-span-4 bg-white/5 backdrop-blur border border-[#D4AF37]/30 rounded-2xl p-6 space-y-4">
+                  <div className="flex items-center gap-3 pb-3 border-b border-white/10">
+                    <BysoShieldLogo size={42} />
+                    <div>
+                      <p className="text-xs uppercase tracking-wider text-[#D4AF37] font-semibold">
+                        Live Federation Ledger
+                      </p>
+                      <p className="text-sm font-bold">Approved & Published Only</p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <StatBox label="Approved Players" value={approvedPlayers.length} />
+                    <StatBox label="Approved Teams" value={approvedTeams.length} />
+                    <StatBox label="Published Matches" value={publishedMatches.length} />
+                    <StatBox label="Announcements" value={publishedAnnouncements.length} />
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Upcoming Matches Section */}
+            <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14">
+              <div className="flex items-center justify-between mb-6">
+                <div>
+                  <h2 className="text-2xl font-bold text-[#0B192C] flex items-center gap-2">
+                    <Trophy className="w-6 h-6 text-[#D4AF37]" />
+                    Upcoming & Published Matches
+                  </h2>
+                  <p className="text-sm text-slate-600">
+                    Controlled directly by BYSO Italy administrators.
+                  </p>
+                </div>
+                <button
+                  onClick={() => setPage('matches')}
+                  className="text-sm font-semibold text-[#0B192C] hover:text-[#D4AF37] flex items-center gap-1"
+                >
+                  All Matches <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              {publishedMatches.length === 0 ? (
+                <EmptyStateCard message="No matches scheduled yet." />
+              ) : (
+                <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
+                  {publishedMatches.slice(0, 3).map((m) => (
+                    <MatchCard key={m.id} match={m} onSelect={() => setSelectedMatch(m)} />
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Teams & Announcements */}
+            <section className="bg-white border-y border-slate-200 py-14">
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid lg:grid-cols-12 gap-10">
+                <div className="lg:col-span-7">
+                  <div className="flex items-center justify-between mb-5">
+                    <h2 className="text-2xl font-bold text-[#0B192C]">Teams</h2>
+                    <button
+                      onClick={() => setPage('teams')}
+                      className="text-sm font-semibold text-[#0B192C] hover:text-[#D4AF37]"
+                    >
+                      View Directory
+                    </button>
+                  </div>
+                  {approvedTeams.length === 0 ? (
+                    <EmptyStateCard message="No teams available yet." />
+                  ) : (
+                    <div className="grid sm:grid-cols-2 gap-4">
+                      {approvedTeams.slice(0, 4).map((t) => (
+                        <TeamCard
+                          key={t.id}
+                          team={t}
+                          playerCount={players.filter((p) => p.teamId === t.id && p.approved).length}
+                          onSelect={() => setSelectedTeam(t)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="lg:col-span-5">
+                  <h2 className="text-2xl font-bold text-[#0B192C] mb-5">Latest Announcements</h2>
+                  {publishedAnnouncements.length === 0 ? (
+                    <EmptyStateCard message="No announcements available." />
+                  ) : (
+                    <div className="space-y-3">
+                      {publishedAnnouncements.slice(0, 4).map((a) => (
+                        <article
+                          key={a.id}
+                          className="p-4 rounded-xl bg-[#F4F6F9] border border-slate-200"
+                        >
+                          <h3 className="font-bold text-[#0B192C]">{a.title}</h3>
+                          <p className="text-sm text-slate-700 mt-1">{a.body}</p>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* ================================================================== */}
+        {/* 2. ABOUT BYSO                                                      */}
+        {/* ================================================================== */}
+        {page === 'about' && (
+          <section className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-14 space-y-8">
+            <div className="bg-white rounded-2xl p-8 shadow-sm border border-slate-200 space-y-4">
+              <div className="flex items-center gap-3">
+                <BysoShieldLogo size={48} />
+                <div>
+                  <h1 className="text-3xl font-extrabold text-[#0B192C]">
+                    About {settings.organisationName}
+                  </h1>
+                  <p className="text-sm text-[#D4AF37] font-semibold">{settings.tagline}</p>
+                </div>
+              </div>
+              <p className="text-slate-700 leading-relaxed">{settings.aboutText}</p>
+            </div>
+
+            <div className="bg-white rounded-2xl p-8 shadow-sm border border-slate-200">
+              <h2 className="text-xl font-bold text-[#0B192C] mb-4">
+                Operating Cities Across Italy
+              </h2>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {[...MAIN_CITIES, 'Other Italian Cities'].map((city) => (
+                  <div
+                    key={city}
+                    className="px-4 py-3 rounded-xl bg-[#F4F6F9] border border-slate-200 font-semibold text-sm text-[#0B192C] flex items-center gap-2"
+                  >
+                    <MapPin className="w-4 h-4 text-[#D4AF37] shrink-0" />
+                    {city}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* ================================================================== */}
+        {/* 3. PLAYERS DIRECTORY                                               */}
+        {/* ================================================================== */}
+        {page === 'players' && (
+          <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-6">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+              <div>
+                <h1 className="text-3xl font-extrabold text-[#0B192C]">Player Directory</h1>
+                <p className="text-sm text-slate-600">
+                  Approved athletes only. Contact numbers and dates of birth are strictly private.
+                </p>
+              </div>
+              <button
+                onClick={() => setPage('registration')}
+                className="px-4 py-2.5 rounded-lg bg-[#0B192C] text-white text-sm font-semibold hover:bg-[#162d4d] self-start md:self-auto"
+              >
+                Register as a Player
+              </button>
+            </div>
+
+            {/* Filters */}
+            <div className="bg-white p-4 rounded-xl border border-slate-200 grid sm:grid-cols-3 gap-3">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                <input
+                  value={playerSearch}
+                  onChange={(e) => setPlayerSearch(e.target.value)}
+                  placeholder="Search by name or Player ID..."
+                  className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+              <select
+                value={playerCityFilter}
+                onChange={(e) => setPlayerCityFilter(e.target.value)}
+                className="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+              >
+                <option value="ALL">All Cities</option>
+                {MAIN_CITIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={playerTeamFilter}
+                onChange={(e) => setPlayerTeamFilter(e.target.value)}
+                className="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+              >
+                <option value="ALL">All Teams</option>
+                <option value="UNASSIGNED">Unassigned</option>
+                {approvedTeams.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {filteredPlayers.length === 0 ? (
+              <EmptyStateCard message="No players registered yet." />
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                {filteredPlayers.map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => setSelectedPlayer(p)}
+                    className="text-left bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-md hover:border-[#D4AF37] transition"
+                  >
+                    <div className="aspect-[4/3] bg-[#F4F6F9] overflow-hidden">
+                      {p.photoUrl ? (
+                        <img
+                          src={p.photoUrl}
+                          alt={p.fullName}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <NeutralPlayerPlaceholder />
+                      )}
+                    </div>
+                    <div className="p-4 space-y-1">
+                      <span className="inline-block text-[11px] font-bold px-2 py-0.5 rounded bg-[#0B192C] text-[#D4AF37]">
+                        {p.playerId}
+                      </span>
+                      <h3 className="font-bold text-[#0B192C] text-base">{p.fullName}</h3>
+                      <p className="text-xs text-slate-600">{p.city}</p>
+                      <p className="text-xs font-medium text-slate-700 pt-1">
+                        Team: {p.teamName || 'Unassigned'}
+                      </p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ================================================================== */}
+        {/* 4. TEAMS DIRECTORY                                                 */}
+        {/* ================================================================== */}
+        {page === 'teams' && (
+          <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-6">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+              <div>
+                <h1 className="text-3xl font-extrabold text-[#0B192C]">Team Directory</h1>
+                <p className="text-sm text-slate-600">Approved BYSO Italy clubs and rosters.</p>
+              </div>
+              <button
+                onClick={() => setPage('team-owner')}
+                className="px-4 py-2.5 rounded-lg bg-[#D4AF37] text-[#0B192C] text-sm font-bold hover:bg-[#c39d27]"
+              >
+                Submit a Team Application
+              </button>
+            </div>
+
+            <div className="bg-white p-4 rounded-xl border border-slate-200 grid sm:grid-cols-2 gap-3">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                <input
+                  value={teamSearch}
+                  onChange={(e) => setTeamSearch(e.target.value)}
+                  placeholder="Search team name..."
+                  className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+              <select
+                value={teamCityFilter}
+                onChange={(e) => setTeamCityFilter(e.target.value)}
+                className="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+              >
+                <option value="ALL">All Cities</option>
+                {MAIN_CITIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {filteredTeams.length === 0 ? (
+              <EmptyStateCard message="No teams available yet." />
+            ) : (
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                {filteredTeams.map((t) => (
+                  <TeamCard
+                    key={t.id}
+                    team={t}
+                    playerCount={players.filter((p) => p.teamId === t.id && p.approved).length}
+                    onSelect={() => setSelectedTeam(t)}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ================================================================== */}
+        {/* 5. MATCHES                                                         */}
+        {/* ================================================================== */}
+        {page === 'matches' && (
+          <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h1 className="text-3xl font-extrabold text-[#0B192C]">Matches & Fixtures</h1>
+                <p className="text-sm text-slate-600">Only published matches appear publicly.</p>
+              </div>
+              <select
+                value={matchStatusFilter}
+                onChange={(e) => setMatchStatusFilter(e.target.value as 'ALL' | MatchStatus)}
+                className="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+              >
+                <option value="ALL">All Statuses</option>
+                <option value="Upcoming">Upcoming</option>
+                <option value="Live">Live</option>
+                <option value="Completed">Completed</option>
+                <option value="Postponed">Postponed</option>
+              </select>
+            </div>
+
+            {filteredMatches.length === 0 ? (
+              <EmptyStateCard message="No matches scheduled yet." />
+            ) : (
+              <div className="grid md:grid-cols-2 gap-5">
+                {filteredMatches.map((m) => (
+                  <MatchCard key={m.id} match={m} onSelect={() => setSelectedMatch(m)} />
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ================================================================== */}
+        {/* 6. PLAYER REGISTRATION                                             */}
+        {/* ================================================================== */}
+        {page === 'registration' && (
+          <section className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 sm:p-8 space-y-6">
+              <div>
+                <h1 className="text-3xl font-extrabold text-[#0B192C]">Player Registration</h1>
+                <p className="text-sm text-slate-600 mt-1">
+                  Submit your application for BYSO Italy review. Pending registrations are never published automatically.
+                </p>
+              </div>
+
+              {regSubmittedRef && (
+                <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-950 space-y-1">
+                  <p className="font-bold flex items-center gap-2">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-700" />
+                    Registration Submitted — Awaiting Admin Approval
+                  </p>
+                  <p className="text-sm">
+                    Reference Code: <strong className="font-mono">{regSubmittedRef}</strong> • Status:{' '}
+                    <strong>Pending</strong>
+                  </p>
+                </div>
+              )}
+
+              {regError && (
+                <div className="p-4 rounded-xl bg-red-50 border border-red-300 text-red-900 text-sm flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  {regError}
+                </div>
+              )}
+
+              <form onSubmit={handleRegistrationSubmit} className="space-y-5">
+                <div>
+                  <label className="block text-sm font-semibold text-[#0B192C] mb-1">
+                    Full Name *
+                  </label>
+                  <input
+                    required
+                    value={regName}
+                    onChange={(e) => setRegName(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
+                    placeholder="Enter full name"
+                  />
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-semibold text-[#0B192C] mb-1">
+                      Contact Number *
+                    </label>
+                    <input
+                      required
+                      type="tel"
+                      value={regPhone}
+                      onChange={(e) => setRegPhone(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
+                      placeholder="+39 ..."
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-[#0B192C] mb-1">
+                      Date of Birth *
+                    </label>
+                    <input
+                      required
+                      type="date"
+                      value={regDob}
+                      onChange={(e) => setRegDob(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-semibold text-[#0B192C] mb-1">
+                      City *
+                    </label>
+                    <select
+                      value={regCitySelect}
+                      onChange={(e) => setRegCitySelect(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm bg-white"
+                    >
+                      {REGISTRATION_CITIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {regCitySelect === 'Other' && (
+                    <div>
+                      <label className="block text-sm font-semibold text-[#0B192C] mb-1">
+                        Specify City *
+                      </label>
+                      <input
+                        required
+                        value={regCustomCity}
+                        onChange={(e) => setRegCustomCity(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
+                        placeholder="Enter Italian city"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Profile Photo Upload with Preview & Replace */}
+                <div>
+                  <label className="block text-sm font-semibold text-[#0B192C] mb-1">
+                    Profile Photo (JPG, JPEG, PNG, WebP — max 5MB)
+                  </label>
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 p-4 rounded-xl border border-dashed border-slate-300 bg-[#F4F6F9]">
+                    <div className="w-24 h-24 rounded-xl overflow-hidden bg-white border border-slate-200 shrink-0">
+                      {regPhotoPreview ? (
+                        <img
+                          src={regPhotoPreview}
+                          alt="Preview"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <NeutralPlayerPlaceholder />
+                      )}
+                    </div>
+                    <div className="space-y-2">
+                      <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0B192C] text-white text-sm font-semibold cursor-pointer hover:bg-[#162d4d]">
+                        <Upload className="w-4 h-4" />
+                        {regPhotoFile ? 'Replace Photo' : 'Select Photo'}
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={handlePhotoChange}
+                          className="hidden"
+                        />
+                      </label>
+                      {regPhotoFile && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRegPhotoFile(null);
+                            setRegPhotoPreview('');
+                          }}
+                          className="ml-2 text-xs text-red-700 underline"
+                        >
+                          Remove
+                        </button>
+                      )}
+                      <p className="text-xs text-slate-500">
+                        Only real uploaded photos are used; no AI portraits are generated.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {regUnder18 && (
+                  <label className="flex items-start gap-3 p-4 rounded-xl bg-amber-50 border border-amber-300 text-sm text-amber-950">
+                    <input
+                      type="checkbox"
+                      checked={regGuardianConsent}
+                      onChange={(e) => setRegGuardianConsent(e.target.checked)}
+                      className="mt-1"
+                    />
+                    <span>
+                      <strong>Under-18 Guardian Consent:</strong> I confirm that a parent or legal
+                      guardian consents to this registration and privacy handling under BYSO Italy rules.
+                    </span>
+                  </label>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={regSubmitting}
+                  className="w-full py-3.5 rounded-xl bg-[#D4AF37] hover:bg-[#c39d27] text-[#0B192C] font-extrabold tracking-wide text-sm sm:text-base transition disabled:opacity-60"
+                >
+                  {regSubmitting ? 'SUBMITTING...' : 'SUBMIT REGISTRATION'}
+                </button>
+              </form>
+            </div>
+          </section>
+        )}
+
+        {/* ================================================================== */}
+        {/* 7. CONTACT PAGE                                                    */}
+        {/* ================================================================== */}
+        {page === 'contact' && (
+          <section className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-8 space-y-6">
+              <h1 className="text-3xl font-extrabold text-[#0B192C]">Contact BYSO Italy</h1>
+              <div className="grid sm:grid-cols-2 gap-6 text-sm">
+                <div className="p-4 rounded-xl bg-[#F4F6F9] border border-slate-200 space-y-1">
+                  <p className="text-xs uppercase font-bold text-[#D4AF37]">Organisation</p>
+                  <p className="font-bold text-[#0B192C]">{settings.organisationName}</p>
+                  <p className="text-slate-600">Main Hub: {settings.mainLocation}</p>
+                </div>
+                <div className="p-4 rounded-xl bg-[#F4F6F9] border border-slate-200 space-y-1">
+                  <p className="text-xs uppercase font-bold text-[#D4AF37]">Configured Channels</p>
+                  <p className="text-slate-700">
+                    Email: {settings.contactEmail || 'Not configured yet (set in Admin → Content)'}
+                  </p>
+                  <p className="text-slate-700">
+                    Instagram: {settings.instagramUrl || 'Not configured'}
+                  </p>
+                  <p className="text-slate-700">
+                    Facebook: {settings.facebookUrl || 'Not configured'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* ================================================================== */}
+        {/* 8. TEAM OWNER DASHBOARD                                            */}
+        {/* ================================================================== */}
+        {page === 'team-owner' && (
+          <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-8">
+            <div className="bg-white rounded-2xl p-6 border border-slate-200 space-y-4">
+              <h1 className="text-3xl font-extrabold text-[#0B192C]">Team Owner Dashboard</h1>
+              <p className="text-sm text-slate-600">
+                Submit a new team for Admin approval, or enter your registered Team Owner email to manage your authorized team.
+              </p>
+              <div className="max-w-md flex gap-2">
+                <input
+                  value={ownerSessionEmail}
+                  onChange={(e) => setOwnerSessionEmail(e.target.value)}
+                  placeholder="Enter your Team Owner email..."
+                  className="flex-1 px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+            </div>
+
+            {/* Owned Teams */}
+            {ownerSessionEmail.trim() && (
+              <div className="space-y-4">
+                <h2 className="text-xl font-bold text-[#0B192C]">Your Teams</h2>
+                {teams.filter(
+                  (t) => t.ownerEmail.toLowerCase() === ownerSessionEmail.trim().toLowerCase()
+                ).length === 0 ? (
+                  <p className="text-sm text-slate-600 bg-white p-5 rounded-xl border border-slate-200">
+                    No teams found for this email.
+                  </p>
+                ) : (
+                  teams
+                    .filter(
+                      (t) => t.ownerEmail.toLowerCase() === ownerSessionEmail.trim().toLowerCase()
+                    )
+                    .map((team) => {
+                      const roster = players.filter((p) => p.teamId === team.id);
+                      const teamRequests = joinRequests.filter(
+                        (jr) => jr.teamId === team.id && jr.status === 'pending'
+                      );
+                      const teamMatches = publishedMatches.filter(
+                        (m) => m.teamAId === team.id || m.teamBId === team.id
+                      );
+                      return (
+                        <div
+                          key={team.id}
+                          className="bg-white rounded-2xl p-6 border border-slate-200 space-y-5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <h3 className="text-2xl font-bold text-[#0B192C]">{team.name}</h3>
+                              <p className="text-sm text-slate-600">
+                                {team.homeCity} • Status:{' '}
+                                <span className="font-semibold uppercase">{team.status}</span>
+                              </p>
+                            </div>
+                            <span className="text-xs px-3 py-1 rounded-full bg-[#0B192C] text-[#D4AF37] font-semibold">
+                              Roster: {roster.length}
+                            </span>
+                          </div>
+
+                          {/* Join Requests */}
+                          <div>
+                            <h4 className="font-bold text-sm text-[#0B192C] mb-2">
+                              Pending Join Requests ({teamRequests.length})
+                            </h4>
+                            {teamRequests.length === 0 ? (
+                              <p className="text-xs text-slate-500">No pending join requests.</p>
+                            ) : (
+                              <div className="space-y-2">
+                                {teamRequests.map((jr) => (
+                                  <div
+                                    key={jr.id}
+                                    className="flex items-center justify-between p-3 rounded-lg bg-[#F4F6F9] text-sm"
+                                  >
+                                    <span>
+                                      <strong>{jr.playerName}</strong> ({jr.playerId}) — {jr.city}
+                                    </span>
+                                    <div className="flex gap-2">
+                                      <button
+                                        onClick={() => handleJoinRequestDecision(jr, 'approved')}
+                                        className="px-3 py-1 rounded bg-emerald-700 text-white text-xs font-semibold"
+                                      >
+                                        Approve
+                                      </button>
+                                      <button
+                                        onClick={() => handleJoinRequestDecision(jr, 'rejected')}
+                                        className="px-3 py-1 rounded bg-red-700 text-white text-xs font-semibold"
+                                      >
+                                        Reject
+                                      </button>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Invite Approved Players */}
+                          <div>
+                            <h4 className="font-bold text-sm text-[#0B192C] mb-2">
+                              Invite Registered Players
+                            </h4>
+                            {approvedPlayers.length === 0 ? (
+                              <p className="text-xs text-slate-500">No approved players yet.</p>
+                            ) : (
+                              <div className="flex flex-wrap gap-2">
+                                {approvedPlayers.map((p) => (
+                                  <button
+                                    key={p.id}
+                                    onClick={() => handleSendInvitation(team, p)}
+                                    className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-medium hover:border-[#D4AF37] flex items-center gap-1"
+                                  >
+                                    <Send className="w-3 h-3" />
+                                    Invite {p.fullName} ({p.playerId})
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Published Matches */}
+                          <div>
+                            <h4 className="font-bold text-sm text-[#0B192C] mb-2">
+                              Published Matches ({teamMatches.length})
+                            </h4>
+                            {teamMatches.length === 0 ? (
+                              <p className="text-xs text-slate-500">No published matches for this team.</p>
+                            ) : (
+                              <div className="space-y-2">
+                                {teamMatches.map((m) => (
+                                  <div
+                                    key={m.id}
+                                    className="p-3 rounded-lg bg-[#F4F6F9] text-sm flex justify-between"
+                                  >
+                                    <span>
+                                      {m.teamAName} vs {m.teamBName}
+                                    </span>
+                                    <span className="font-semibold">{m.date} • {m.status}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                )}
+              </div>
+            )}
+
+            {/* Create Team Application Form */}
+            <form
+              onSubmit={handleCreateTeamApplication}
+              className="bg-white rounded-2xl p-6 sm:p-8 border border-slate-200 space-y-4"
+            >
+              <h2 className="text-2xl font-bold text-[#0B192C]">Create Team (Pending Admin Approval)</h2>
+              <div className="grid sm:grid-cols-2 gap-4">
+                <input
+                  required
+                  value={teamName}
+                  onChange={(e) => setTeamName(e.target.value)}
+                  placeholder="Team Name *"
+                  className="px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
+                />
+                <select
+                  value={teamCity}
+                  onChange={(e) => setTeamCity(e.target.value)}
+                  className="px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm bg-white"
+                >
+                  {MAIN_CITIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  required
+                  value={teamOwnerName}
+                  onChange={(e) => setTeamOwnerName(e.target.value)}
+                  placeholder="Team Owner Full Name *"
+                  className="px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
+                />
+                <input
+                  required
+                  type="email"
+                  value={teamOwnerEmail}
+                  onChange={(e) => setTeamOwnerEmail(e.target.value)}
+                  placeholder="Team Owner Email *"
+                  className="px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+              <textarea
+                rows={3}
+                value={teamDesc}
+                onChange={(e) => setTeamDesc(e.target.value)}
+                placeholder="Team Description"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
+              />
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Team Logo Upload
+                  </label>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      setTeamLogoFile(f);
+                      setTeamLogoPreview(f ? URL.createObjectURL(f) : '');
+                    }}
+                    className="text-xs"
+                  />
+                  {teamLogoPreview && (
+                    <img src={teamLogoPreview} alt="Logo preview" className="w-16 h-16 mt-2 object-contain rounded" />
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Team Photo Upload (Optional)
+                  </label>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      setTeamPhotoFile(f);
+                      setTeamPhotoPreview(f ? URL.createObjectURL(f) : '');
+                    }}
+                    className="text-xs"
+                  />
+                  {teamPhotoPreview && (
+                    <img src={teamPhotoPreview} alt="Team preview" className="w-24 h-16 mt-2 object-cover rounded" />
+                  )}
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="px-6 py-3 rounded-xl bg-[#0B192C] text-white font-bold text-sm hover:bg-[#162d4d]"
+              >
+                Submit Team for Admin Approval
+              </button>
+            </form>
+          </section>
+        )}
+
+        {/* ================================================================== */}
+        {/* 9. ADMIN LOGIN                                                     */}
+        {/* ================================================================== */}
+        {page === 'admin-login' && (
+          <section className="max-w-md mx-auto px-4 py-16">
+            <div className="bg-white rounded-2xl shadow-lg border border-slate-200 p-8 space-y-6">
+              <div className="text-center space-y-2">
+                <div className="mx-auto w-12 h-12 rounded-full bg-[#0B192C] text-[#D4AF37] flex items-center justify-center">
+                  <Lock className="w-6 h-6" />
+                </div>
+                <h1 className="text-2xl font-extrabold text-[#0B192C]">Private Admin Login</h1>
+                <p className="text-xs text-slate-600">
+                  Firebase Authentication required. No passwords are hardcoded in source code.
+                </p>
+              </div>
+
+              {loginError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-300 text-xs text-red-900">
+                  {loginError}
+                </div>
+              )}
+
+              <form onSubmit={handleAdminLogin} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Administrator Email
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={loginEmail}
+                    onChange={(e) => setLoginEmail(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
+                    placeholder="admin@yourdomain.org"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Password
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
+                    placeholder="••••••••"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={loginLoading}
+                  className="w-full py-3 rounded-xl bg-[#0B192C] text-[#D4AF37] font-bold text-sm hover:bg-[#162d4d]"
+                >
+                  {loginLoading ? 'Signing in...' : 'Sign In'}
+                </button>
+              </form>
+
+              {!firebaseReady && (
+                <div className="pt-4 border-t border-slate-200 space-y-2">
+                  <p className="text-[11px] text-slate-500">
+                    Sandbox testing only (disconnected from Firebase):
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCurrentRole('admin');
+                      setPage('admin');
+                      showToast('info', 'Entered disconnected Sandbox Admin view.');
+                    }}
+                    className="w-full py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Open Sandbox Admin Dashboard
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* ================================================================== */}
+        {/* 10. ADMIN DASHBOARD                                                */}
+        {/* ================================================================== */}
+        {page === 'admin' && (
+          <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-6">
+            {!isAdminAuthenticated ? (
+              <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center space-y-3">
+                <Lock className="w-10 h-10 text-[#0B192C] mx-auto" />
+                <h2 className="text-xl font-bold">Authorised Admin Access Required</h2>
+                <button
+                  onClick={() => setPage('admin-login')}
+                  className="px-5 py-2.5 rounded-lg bg-[#0B192C] text-[#D4AF37] font-semibold text-sm"
+                >
+                  Go to Admin Login
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-4 bg-[#0B192C] text-white p-6 rounded-2xl">
+                  <div>
+                    <p className="text-xs uppercase tracking-wider text-[#D4AF37] font-semibold">
+                      Role: {currentRole} {authUser ? `(${authUser.email})` : '(Sandbox)'}
+                    </p>
+                    <h1 className="text-2xl font-extrabold">BYSO Italy Admin Dashboard</h1>
+                  </div>
+                  <button
+                    onClick={handleSignOut}
+                    className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-sm font-semibold flex items-center gap-2"
+                  >
+                    <LogOut className="w-4 h-4" /> Sign Out
+                  </button>
+                </div>
+
+                {/* Admin Tabs */}
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      ['overview', 'Overview'],
+                      ['players', `Players (${pendingRegistrations.length} pending)`],
+                      ['teams', `Teams (${pendingTeams.length} pending)`],
+                      ['matches', 'Matches'],
+                      ['content', 'Website Content'],
+                      ['setup', 'Firebase Setup & Rules'],
+                    ] as const
+                  ).map(([tabKey, tabLabel]) => (
+                    <button
+                      key={tabKey}
+                      onClick={() => setAdminTab(tabKey)}
+                      className={`px-4 py-2 rounded-lg text-sm font-semibold transition ${
+                        adminTab === tabKey
+                          ? 'bg-[#D4AF37] text-[#0B192C]'
+                          : 'bg-white text-[#0B192C] border border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {tabLabel}
+                    </button>
+                  ))}
+                </div>
+
+                {/* OVERVIEW */}
+                {adminTab === 'overview' && (
+                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+                    <AdminKpi title="Approved Players" value={approvedPlayers.length} />
+                    <AdminKpi title="Pending Registrations" value={pendingRegistrations.length} />
+                    <AdminKpi title="Approved Teams" value={approvedTeams.length} />
+                    <AdminKpi title="Pending Teams" value={pendingTeams.length} />
+                    <AdminKpi title="Published Matches" value={publishedMatches.length} />
+                  </div>
+                )}
+
+                {/* PLAYERS & REGISTRATIONS */}
+                {adminTab === 'players' && (
+                  <div className="space-y-6">
+                    <div className="bg-white rounded-2xl p-6 border border-slate-200 space-y-4">
+                      <h2 className="text-lg font-bold text-[#0B192C]">
+                        Pending & Correction Registrations ({pendingRegistrations.length})
+                      </h2>
+                      {pendingRegistrations.length === 0 ? (
+                        <p className="text-sm text-slate-500">No pending registrations.</p>
+                      ) : (
+                        <div className="space-y-3">
+                          {pendingRegistrations.map((reg) => (
+                            <div
+                              key={reg.id}
+                              className="p-4 rounded-xl bg-[#F4F6F9] border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                            >
+                              <div className="flex items-center gap-4">
+                                <div className="w-16 h-16 rounded-lg overflow-hidden bg-white border shrink-0">
+                                  {reg.photoUrl ? (
+                                    <img src={reg.photoUrl} alt={reg.fullName} className="w-full h-full object-cover" />
+                                  ) : (
+                                    <NeutralPlayerPlaceholder />
+                                  )}
+                                </div>
+                                <div className="text-sm space-y-0.5">
+                                  <p className="font-bold text-[#0B192C]">
+                                    {reg.fullName}{' '}
+                                    <span className="font-mono text-xs text-slate-500">
+                                      ({reg.referenceCode})
+                                    </span>
+                                  </p>
+                                  <p className="text-slate-600">
+                                    City: {reg.city} • DOB: {reg.dateOfBirth} • Phone: {reg.contactNumber}
+                                  </p>
+                                  {reg.isUnder18 && (
+                                    <p className="text-xs font-semibold text-amber-800">
+                                      Under 18 • Guardian Consent: {reg.guardianConsent ? 'Yes' : 'No'}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  onClick={() => handleRegistrationDecision(reg, 'approved')}
+                                  className="px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold"
+                                >
+                                  Approve & Assign ID
+                                </button>
+                                <button
+                                  onClick={() =>
+                                    handleRegistrationDecision(reg, 'correction_requested', 'Update details')
+                                  }
+                                  className="px-3.5 py-2 rounded-lg bg-amber-600 text-white text-xs font-bold"
+                                >
+                                  Request Corrections
+                                </button>
+                                <button
+                                  onClick={() => handleRegistrationDecision(reg, 'rejected')}
+                                  className="px-3.5 py-2 rounded-lg bg-red-700 text-white text-xs font-bold"
+                                >
+                                  Reject
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="bg-white rounded-2xl p-6 border border-slate-200 space-y-4">
+                      <h2 className="text-lg font-bold text-[#0B192C]">
+                        Approved Player Profiles ({players.length})
+                      </h2>
+                      {players.length === 0 ? (
+                        <p className="text-sm text-slate-500">No approved players yet.</p>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-sm text-left">
+                            <thead className="border-b text-slate-500">
+                              <tr>
+                                <th className="py-2 pr-3">ID</th>
+                                <th className="py-2 pr-3">Name</th>
+                                <th className="py-2 pr-3">City</th>
+                                <th className="py-2 pr-3">Team Assignment</th>
+                                <th className="py-2">Actions</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y">
+                              {players.map((p) => (
+                                <tr key={p.id}>
+                                  <td className="py-2.5 pr-3 font-mono font-bold">{p.playerId}</td>
+                                  <td className="py-2.5 pr-3 font-semibold">{p.fullName}</td>
+                                  <td className="py-2.5 pr-3">{p.city}</td>
+                                  <td className="py-2.5 pr-3">
+                                    <select
+                                      value={p.teamId || ''}
+                                      onChange={(e) => handleAssignPlayerToTeam(p, e.target.value)}
+                                      className="px-2 py-1 rounded border border-slate-300 text-xs bg-white"
+                                    >
+                                      <option value="">Unassigned</option>
+                                      {approvedTeams.map((t) => (
+                                        <option key={t.id} value={t.id}>
+                                          {t.name}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </td>
+                                  <td className="py-2.5">
+                                    <button
+                                      onClick={() => handleToggleSuspendPlayer(p)}
+                                      className="text-xs font-semibold underline text-slate-700"
+                                    >
+                                      {p.suspended ? 'Reinstate' : 'Suspend'}
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* TEAMS MANAGEMENT */}
+                {adminTab === 'teams' && (
+                  <div className="bg-white rounded-2xl p-6 border border-slate-200 space-y-4">
+                    <h2 className="text-lg font-bold text-[#0B192C]">
+                      Team Applications & Approved Teams ({teams.length})
+                    </h2>
+                    {teams.length === 0 ? (
+                      <p className="text-sm text-slate-500">No teams submitted yet.</p>
+                    ) : (
+                      <div className="space-y-3">
+                        {teams.map((t) => (
+                          <div
+                            key={t.id}
+                            className="p-4 rounded-xl bg-[#F4F6F9] border border-slate-200 flex flex-wrap items-center justify-between gap-4"
+                          >
+                            <div>
+                              <p className="font-bold text-[#0B192C]">
+                                {t.name}{' '}
+                                <span className="text-xs uppercase px-2 py-0.5 rounded bg-white border ml-2">
+                                  {t.status}
+                                </span>
+                              </p>
+                              <p className="text-xs text-slate-600">
+                                {t.homeCity} • Owner: {t.ownerName} ({t.ownerEmail})
+                              </p>
+                            </div>
+                            <div className="flex gap-2">
+                              {t.status !== 'approved' && (
+                                <button
+                                  onClick={() => handleTeamStatus(t, 'approved')}
+                                  className="px-3 py-1.5 rounded bg-emerald-700 text-white text-xs font-bold"
+                                >
+                                  Approve
+                                </button>
+                              )}
+                              {t.status !== 'rejected' && (
+                                <button
+                                  onClick={() => handleTeamStatus(t, 'rejected')}
+                                  className="px-3 py-1.5 rounded bg-red-700 text-white text-xs font-bold"
+                                >
+                                  Reject
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* MATCHES MANAGEMENT */}
+                {adminTab === 'matches' && (
+                  <div className="grid lg:grid-cols-12 gap-6">
+                    <form
+                      onSubmit={handleSaveMatch}
+                      className="lg:col-span-5 bg-white rounded-2xl p-6 border border-slate-200 space-y-3"
+                    >
+                      <h2 className="text-lg font-bold text-[#0B192C]">
+                        {editingMatchId ? 'Edit Match' : 'Create & Publish Match'}
+                      </h2>
+                      {approvedTeams.length < 2 && (
+                        <p className="text-xs text-amber-800 bg-amber-50 p-2.5 rounded border border-amber-200">
+                          Approve at least 2 teams in the Teams tab to schedule a match.
+                        </p>
+                      )}
+                      <select
+                        value={matchTeamA}
+                        onChange={(e) => setMatchTeamA(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                      >
+                        <option value="">Select Team A (Approved)</option>
+                        {approvedTeams.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={matchTeamB}
+                        onChange={(e) => setMatchTeamB(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                      >
+                        <option value="">Select Team B (Approved)</option>
+                        {approvedTeams.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </select>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="date"
+                          value={matchDate}
+                          onChange={(e) => setMatchDate(e.target.value)}
+                          className="px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                        />
+                        <input
+                          type="time"
+                          value={matchTime}
+                          onChange={(e) => setMatchTime(e.target.value)}
+                          className="px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                        />
+                      </div>
+                      <input
+                        value={matchVenue}
+                        onChange={(e) => setMatchVenue(e.target.value)}
+                        placeholder="Venue / Stadium"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                      />
+                      <select
+                        value={matchCity}
+                        onChange={(e) => setMatchCity(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                      >
+                        {MAIN_CITIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={matchStatus}
+                        onChange={(e) => setMatchStatus(e.target.value as MatchStatus)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                      >
+                        <option value="Upcoming">Upcoming</option>
+                        <option value="Live">Live</option>
+                        <option value="Completed">Completed</option>
+                        <option value="Postponed">Postponed</option>
+                        <option value="Cancelled">Cancelled</option>
+                      </select>
+                      <textarea
+                        rows={2}
+                        value={matchDesc}
+                        onChange={(e) => setMatchDesc(e.target.value)}
+                        placeholder="Match description / notes"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                      />
+                      <label className="flex items-center gap-2 text-xs font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={matchPublished}
+                          onChange={(e) => setMatchPublished(e.target.checked)}
+                        />
+                        Publish match on public Matches page
+                      </label>
+                      <button
+                        type="submit"
+                        className="w-full py-3 rounded-xl bg-[#D4AF37] text-[#0B192C] font-extrabold text-sm"
+                      >
+                        {editingMatchId ? 'SAVE CHANGES' : 'PUBLISH MATCH'}
+                      </button>
+                    </form>
+
+                    <div className="lg:col-span-7 bg-white rounded-2xl p-6 border border-slate-200 space-y-3">
+                      <h2 className="text-lg font-bold text-[#0B192C]">
+                        All Matches ({matches.length})
+                      </h2>
+                      {matches.length === 0 ? (
+                        <p className="text-sm text-slate-500">No matches created yet.</p>
+                      ) : (
+                        matches.map((m) => (
+                          <div
+                            key={m.id}
+                            className="p-4 rounded-xl bg-[#F4F6F9] border border-slate-200 space-y-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-bold text-[#0B192C]">
+                                {m.teamAName} VS {m.teamBName}
+                              </span>
+                              <span className="text-xs font-semibold px-2 py-0.5 rounded bg-white border">
+                                {m.status} {m.published ? '(Published)' : '(Unpublished)'}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-600">
+                              {m.date} {m.time} • {m.venue} ({m.city})
+                            </p>
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              <button
+                                onClick={() => handleEditMatchLoad(m)}
+                                className="px-2.5 py-1 rounded bg-[#0B192C] text-white text-xs font-semibold flex items-center gap-1"
+                              >
+                                <Edit3 className="w-3 h-3" /> Edit
+                              </button>
+                              <button
+                                onClick={() => handleUpdateMatchResult(m, 0, 0)}
+                                className="px-2.5 py-1 rounded bg-emerald-700 text-white text-xs font-semibold"
+                              >
+                                Mark Completed (0–0)
+                              </button>
+                              <button
+                                onClick={() => handleCancelMatch(m)}
+                                className="px-2.5 py-1 rounded bg-amber-600 text-white text-xs font-semibold"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                onClick={() => handleDeleteMatch(m.id)}
+                                className="px-2.5 py-1 rounded bg-red-700 text-white text-xs font-semibold flex items-center gap-1"
+                              >
+                                <Trash2 className="w-3 h-3" /> Delete
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* WEBSITE CONTENT & SETTINGS */}
+                {adminTab === 'content' && (
+                  <div className="grid lg:grid-cols-2 gap-6">
+                    <form
+                      onSubmit={handleSaveSettings}
+                      className="bg-white rounded-2xl p-6 border border-slate-200 space-y-3"
+                    >
+                      <h2 className="text-lg font-bold text-[#0B192C]">
+                        Organisation & Contact Settings
+                      </h2>
+                      <input
+                        value={settingsDraft.tagline}
+                        onChange={(e) =>
+                          setSettingsDraft({ ...settingsDraft, tagline: e.target.value })
+                        }
+                        placeholder="Tagline"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                      />
+                      <textarea
+                        rows={3}
+                        value={settingsDraft.aboutText}
+                        onChange={(e) =>
+                          setSettingsDraft({ ...settingsDraft, aboutText: e.target.value })
+                        }
+                        placeholder="About BYSO text"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                      />
+                      <input
+                        value={settingsDraft.contactEmail}
+                        onChange={(e) =>
+                          setSettingsDraft({ ...settingsDraft, contactEmail: e.target.value })
+                        }
+                        placeholder="Public Contact Email"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                      />
+                      <input
+                        value={settingsDraft.instagramUrl}
+                        onChange={(e) =>
+                          setSettingsDraft({ ...settingsDraft, instagramUrl: e.target.value })
+                        }
+                        placeholder="Instagram URL"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                      />
+                      <input
+                        value={settingsDraft.facebookUrl}
+                        onChange={(e) =>
+                          setSettingsDraft({ ...settingsDraft, facebookUrl: e.target.value })
+                        }
+                        placeholder="Facebook URL"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                      />
+                      <button
+                        type="submit"
+                        className="px-5 py-2.5 rounded-lg bg-[#0B192C] text-[#D4AF37] font-bold text-sm"
+                      >
+                        Save Settings
+                      </button>
+                    </form>
+
+                    <form
+                      onSubmit={handleAddAnnouncement}
+                      className="bg-white rounded-2xl p-6 border border-slate-200 space-y-3"
+                    >
+                      <h2 className="text-lg font-bold text-[#0B192C]">Publish Announcement</h2>
+                      <input
+                        value={annTitle}
+                        onChange={(e) => setAnnTitle(e.target.value)}
+                        placeholder="Announcement Title"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                      />
+                      <textarea
+                        rows={4}
+                        value={annBody}
+                        onChange={(e) => setAnnBody(e.target.value)}
+                        placeholder="Announcement Body"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                      />
+                      <button
+                        type="submit"
+                        className="px-5 py-2.5 rounded-lg bg-[#D4AF37] text-[#0B192C] font-bold text-sm"
+                      >
+                        Publish Announcement
+                      </button>
+                    </form>
+                  </div>
+                )}
+
+                {/* SETUP & SECURITY RULES GUIDE */}
+                {adminTab === 'setup' && (
+                  <div className="space-y-6">
+                    <div className="bg-white rounded-2xl p-6 border border-slate-200 space-y-4">
+                      <h2 className="text-xl font-bold text-[#0B192C]">
+                        Connect Your Firebase Project
+                      </h2>
+                      <ol className="list-decimal list-inside text-sm text-slate-700 space-y-1">
+                        <li>Create a Firebase project in the Firebase Console.</li>
+                        <li>Enable Email/Password Authentication and create your first Admin user.</li>
+                        <li>
+                          In Firestore, create document <code className="font-mono">users/{'{uid}'}</code>{' '}
+                          with <code className="font-mono">{'{ role: "super_admin" }'}</code>.
+                        </li>
+                        <li>Enable Cloud Firestore and Firebase Storage, then paste your config below.</li>
+                      </ol>
+
+                      <div className="grid sm:grid-cols-2 gap-3">
+                        {(
+                          [
+                            ['apiKey', 'API Key'],
+                            ['authDomain', 'Auth Domain'],
+                            ['projectId', 'Project ID'],
+                            ['storageBucket', 'Storage Bucket'],
+                            ['messagingSenderId', 'Messaging Sender ID'],
+                            ['appId', 'App ID'],
+                          ] as const
+                        ).map(([field, label]) => (
+                          <input
+                            key={field}
+                            value={firebaseConfig[field]}
+                            onChange={(e) =>
+                              setFirebaseConfig({ ...firebaseConfig, [field]: e.target.value })
+                            }
+                            placeholder={label}
+                            className="px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono"
+                          />
+                        ))}
+                      </div>
+                      {firebaseError && (
+                        <p className="text-xs text-red-700 font-medium">{firebaseError}</p>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => connectFirebase(firebaseConfig)}
+                        className="px-5 py-2.5 rounded-lg bg-[#0B192C] text-[#D4AF37] font-bold text-sm"
+                      >
+                        Connect Firebase
+                      </button>
+                    </div>
+
+                    <CodeBlockCard
+                      title="firestore.rules"
+                      code={FIRESTORE_RULES_TEXT}
+                      copied={copiedKey === 'fs'}
+                      onCopy={() => copyText('fs', FIRESTORE_RULES_TEXT)}
+                    />
+                    <CodeBlockCard
+                      title="storage.rules"
+                      code={STORAGE_RULES_TEXT}
+                      copied={copiedKey === 'st'}
+                      onCopy={() => copyText('st', STORAGE_RULES_TEXT)}
+                    />
+                    <CodeBlockCard
+                      title=".env.example"
+                      code={ENV_EXAMPLE_TEXT}
+                      copied={copiedKey === 'env'}
+                      onCopy={() => copyText('env', ENV_EXAMPLE_TEXT)}
+                    />
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        )}
+      </main>
+
+      {/* ==================================================================== */}
+      {/* DETAIL MODALS                                                        */}
+      {/* ==================================================================== */}
+      {selectedPlayer && (
+        <Modal onClose={() => setSelectedPlayer(null)} title={selectedPlayer.fullName}>
+          <div className="space-y-4">
+            <div className="w-full h-64 rounded-xl overflow-hidden bg-[#F4F6F9]">
+              {selectedPlayer.photoUrl ? (
+                <img
+                  src={selectedPlayer.photoUrl}
+                  alt={selectedPlayer.fullName}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <NeutralPlayerPlaceholder />
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <span className="px-3 py-1 rounded bg-[#0B192C] text-[#D4AF37] text-xs font-bold font-mono">
+                {selectedPlayer.playerId}
+              </span>
+              <span className="px-3 py-1 rounded bg-[#F4F6F9] text-xs font-semibold">
+                {selectedPlayer.city}
+              </span>
+              <span className="px-3 py-1 rounded bg-[#F4F6F9] text-xs font-semibold">
+                Team: {selectedPlayer.teamName || 'Unassigned'}
+              </span>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {selectedTeam && (
+        <Modal onClose={() => setSelectedTeam(null)} title={selectedTeam.name}>
+          <div className="space-y-4">
+            <p className="text-sm text-slate-600">
+              Home City: <strong>{selectedTeam.homeCity}</strong> • Owner:{' '}
+              <strong>{selectedTeam.ownerName}</strong>
+            </p>
+            {selectedTeam.description && (
+              <p className="text-sm text-slate-700">{selectedTeam.description}</p>
+            )}
+            <div>
+              <h4 className="font-bold text-sm text-[#0B192C] mb-2">Approved Roster</h4>
+              {players.filter((p) => p.teamId === selectedTeam.id && p.approved).length === 0 ? (
+                <p className="text-xs text-slate-500">No approved players assigned yet.</p>
+              ) : (
+                <ul className="space-y-1.5 text-sm">
+                  {players
+                    .filter((p) => p.teamId === selectedTeam.id && p.approved)
+                    .map((p) => (
+                      <li
+                        key={p.id}
+                        className="px-3 py-2 rounded-lg bg-[#F4F6F9] flex justify-between"
+                      >
+                        <span className="font-semibold">{p.fullName}</span>
+                        <span className="font-mono text-xs text-slate-600">{p.playerId}</span>
+                      </li>
+                    ))}
+                </ul>
+              )}
+            </div>
+            {approvedPlayers.length > 0 && (
+              <div className="pt-2 border-t">
+                <p className="text-xs font-semibold text-slate-600 mb-2">
+                  Request to join as an approved player:
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {approvedPlayers.map((p) => (
+                    <button
+                      key={p.id}
+                      onClick={() => handleSubmitJoinRequest(selectedTeam, p)}
+                      className="px-3 py-1.5 rounded-lg bg-[#0B192C] text-white text-xs font-semibold"
+                    >
+                      Request as {p.playerId}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
+
+      {selectedMatch && (
+        <Modal
+          onClose={() => setSelectedMatch(null)}
+          title={`${selectedMatch.teamAName} VS ${selectedMatch.teamBName}`}
+        >
+          <div className="space-y-4 text-sm">
+            <div className="flex items-center justify-between p-4 rounded-xl bg-[#F4F6F9]">
+              <span className="font-bold">{selectedMatch.teamAName}</span>
+              <span className="px-3 py-1 rounded bg-[#0B192C] text-[#D4AF37] font-extrabold">
+                {selectedMatch.scoreA != null && selectedMatch.scoreB != null
+                  ? `${selectedMatch.scoreA} - ${selectedMatch.scoreB}`
+                  : 'VS'}
+              </span>
+              <span className="font-bold">{selectedMatch.teamBName}</span>
+            </div>
+            <p>
+              <strong>Date & Time:</strong> {selectedMatch.date} at {selectedMatch.time}
+            </p>
+            <p>
+              <strong>Venue:</strong> {selectedMatch.venue} ({selectedMatch.city})
+            </p>
+            <p>
+              <strong>Status:</strong> {selectedMatch.status}
+            </p>
+            {selectedMatch.description && <p className="text-slate-700">{selectedMatch.description}</p>}
+          </div>
+        </Modal>
+      )}
+
+      {/* FOOTER */}
+      <footer className="bg-[#0B192C] text-slate-300 border-t-4 border-[#D4AF37] mt-auto">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 grid sm:grid-cols-3 gap-8 text-sm">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2.5">
+              <BysoShieldLogo size={36} />
+              <span className="font-bold text-white text-base">BYSO ITALY</span>
+            </div>
+            <p className="text-xs text-slate-400">
+              {settings.organisationName} — {settings.mainLocation}. {settings.tagline}
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <p className="font-bold text-white">Navigation</p>
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+              {navItems.map((n) => (
+                <button key={n.key} onClick={() => setPage(n.key)} className="hover:text-[#D4AF37]">
+                  {n.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="space-y-1.5 text-xs">
+            <p className="font-bold text-white">Governance & Privacy</p>
+            <p className="text-slate-400">
+              No seeded or fake records. Under-18 guardian consent enforced.
+            </p>
+            <button
+              onClick={() => setPage(isAdminAuthenticated ? 'admin' : 'admin-login')}
+              className="text-[#D4AF37] hover:underline font-semibold"
+            >
+              {isAdminAuthenticated ? 'Open Admin Dashboard' : 'Private Admin Login'}
+            </button>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}
+
+// ============================================================================
+// REUSABLE PRESENTATIONAL COMPONENTS
+// ============================================================================
+function StatBox({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="p-3.5 rounded-xl bg-white/5 border border-white/10">
+      <p className="text-2xl font-extrabold text-[#D4AF37]">{value}</p>
+      <p className="text-[11px] text-slate-300 mt-0.5">{label}</p>
+    </div>
+  );
+}
+
+function AdminKpi({ title, value }: { title: string; value: number }) {
+  return (
+    <div className="bg-white rounded-xl p-5 border border-slate-200">
+      <p className="text-xs font-semibold text-slate-500">{title}</p>
+      <p className="text-3xl font-extrabold text-[#0B192C] mt-1">{value}</p>
+    </div>
+  );
+}
+
+function EmptyStateCard({ message }: { message: string }) {
+  return (
+    <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
+      <p className="text-base font-semibold text-[#0B192C]">{message}</p>
+      <p className="text-xs text-slate-500 mt-1">
+        Approved and published records from your Firebase database will appear here.
+      </p>
+    </div>
+  );
+}
+
+function TeamCard({
+  team,
+  playerCount,
+  onSelect,
+}: {
+  team: TeamRecord;
+  playerCount: number;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      onClick={onSelect}
+      className="text-left bg-white rounded-xl border border-slate-200 p-4 hover:border-[#D4AF37] shadow-sm transition flex items-center gap-4"
+    >
+      <div className="w-14 h-14 rounded-xl bg-[#F4F6F9] border border-slate-200 flex items-center justify-center overflow-hidden shrink-0">
+        {team.logoUrl ? (
+          <img src={team.logoUrl} alt={team.name} className="w-full h-full object-contain p-1" />
+        ) : (
+          <Shield className="w-6 h-6 text-[#0B192C]/50" />
+        )}
+      </div>
+      <div className="min-w-0">
+        <h3 className="font-bold text-[#0B192C] truncate">{team.name}</h3>
+        <p className="text-xs text-slate-600">{team.homeCity}</p>
+        <p className="text-xs text-slate-500 mt-0.5">
+          Owner: {team.ownerName} • {playerCount} players
+        </p>
+      </div>
+    </button>
+  );
+}
+
+function MatchCard({ match, onSelect }: { match: MatchRecord; onSelect: () => void }) {
+  const badgeColors: Record<MatchStatus, string> = {
+    Upcoming: 'bg-blue-100 text-blue-900',
+    Live: 'bg-red-100 text-red-900',
+    Completed: 'bg-emerald-100 text-emerald-900',
+    Postponed: 'bg-amber-100 text-amber-900',
+    Cancelled: 'bg-slate-200 text-slate-700',
+  };
+  return (
+    <button
+      onClick={onSelect}
+      className="text-left bg-white rounded-xl border border-slate-200 p-5 hover:border-[#D4AF37] shadow-sm transition space-y-3"
+    >
+      <div className="flex items-center justify-between text-xs">
+        <span className={`px-2.5 py-0.5 rounded-full font-bold ${badgeColors[match.status]}`}>
+          {match.status}
+        </span>
+        <span className="text-slate-500 flex items-center gap-1">
+          <Calendar className="w-3.5 h-3.5" /> {match.date} • {match.time}
+        </span>
+      </div>
+      <div className="flex items-center justify-between gap-2 py-2">
+        <span className="font-bold text-[#0B192C] text-sm sm:text-base truncate">
+          {match.teamAName}
+        </span>
+        <span className="px-2.5 py-1 rounded bg-[#0B192C] text-[#D4AF37] text-xs font-extrabold shrink-0">
+          {match.scoreA != null && match.scoreB != null
+            ? `${match.scoreA} - ${match.scoreB}`
+            : 'VS'}
+        </span>
+        <span className="font-bold text-[#0B192C] text-sm sm:text-base truncate text-right">
+          {match.teamBName}
+        </span>
+      </div>
+      <p className="text-xs text-slate-600 flex items-center gap-1">
+        <MapPin className="w-3.5 h-3.5 text-[#D4AF37]" /> {match.venue}, {match.city}
+      </p>
+    </button>
+  );
+}
+
+function Modal({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+        <div className="flex items-center justify-between border-b pb-3">
+          <h3 className="text-xl font-extrabold text-[#0B192C]">{title}</h3>
+          <button onClick={onClose} className="p-1 rounded hover:bg-slate-100">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function CodeBlockCard({
+  title,
+  code,
+  copied,
+  onCopy,
+}: {
+  title: string;
+  code: string;
+  copied: boolean;
+  onCopy: () => void;
+}) {
+  return (
+    <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+      <div className="px-4 py-2.5 bg-[#0B192C] text-white flex items-center justify-between text-xs font-mono">
+        <span>{title}</span>
+        <button
+          type="button"
+          onClick={onCopy}
+          className="text-[#D4AF37] flex items-center gap-1 hover:underline"
+        >
+          {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      <pre className="p-4 text-xs overflow-x-auto bg-slate-950 text-slate-100">{code}</pre>
+    </div>
+  );
+}
